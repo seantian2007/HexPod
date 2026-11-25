@@ -10,6 +10,7 @@ Run from code/:
   A            stand up / reset     B               stop, park and quit
   D-pad L/R    previous / next gait (switches once all feet are down)
   X            start / stop recording -> logs/<date>_<time>.csv (WiFi only)
+               columns include i_mA, v_bus (INA260) and gx..az (IMU, body frame)
 """
 import argparse
 import time
@@ -29,6 +30,15 @@ def main():
     joy = GamePad()
     print(__doc__)
     link.send('S')                     # the robot answers with its state, so we see it is there
+    try:
+        st = link.wait_for('status ', 1.0)
+        if 'parked=1' in st:
+            print('>>> robot is PARKED (B was pressed last time): press A before the sticks work')
+        elif 'state=RELAXED' in st:
+            print('>>> robot is RELAXED: press A to stand up')
+    except TimeoutError:
+        print('>>> no answer from the robot yet (WiFi: is this computer on hexapod-xxxx? '
+              'USB: normal, the ESP32 restarts when the port opens)')
     seq = 0
     t0 = time.perf_counter()
     try:

@@ -9,6 +9,13 @@
 //   report     prio 1  log messages, and a statistics line every 10 s (serial + UDP)
 //   telemetry  prio 1  NEW: one data line per control frame while recording (UDP only)
 //
+// Wireless upload (OTA, NEW): after one USB upload of this sketch, later uploads can go over
+// WiFi. Join the robot's network, pick the network port "hexapod-xxxx" in the Arduino IDE
+// (Tools > Port) and upload; the password is WIFI_PASSWORD. Allowed only while the robot is
+// RELAXED, or parked (B) with all feet down. During the upload the servos keep their last
+// position (the PCA9685 boards keep pulsing on their own); the ESP32 then restarts and the
+// servos go limp, so lift the robot or let it sit first.
+//
 // WiFi (NEW): the robot is an access point. Join WIFI_SSID_PREFIX-xxxx with WIFI_PASSWORD,
 // the robot is 192.168.4.1, commands go to UDP port 1234. Replies go back to whoever
 // sent the last valid packet, so the computer needs no configuration.
@@ -43,6 +50,9 @@
 #include <Wire.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <ArduinoOTA.h>
+#include <esp_ota_ops.h>
+#include <esp_mac.h>
 #include <Adafruit_PWMServoDriver.h>
 #include <esp_task_wdt.h>
 #include <esp_system.h>
@@ -88,6 +98,17 @@ struct Command {
 };
 enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZERO = 'Z' };
 
+// State the comm task keeps between lines (only the comm task touches it).
+// Defined up here (not next to comm_task) because the Arduino IDE adds a prototype for
+// every function near the top of the sketch, and handle_line(..., CommState*) needs
+// the type to exist by then.
+struct CommState {
+    uint32_t last_seq = 0;
+    bool have_seq = false;
+    uint32_t last_event_id = 0;
+    bool have_event_id = false;
+};
+
 // One control frame for the data log (NEW). The control task fills it at the end of the
 // frame and hands it over without waiting; the telemetry task turns it into text.
 struct Frame {
@@ -101,10 +122,14 @@ struct Frame {
     float cmd[3];             // shaped command: vx, vy (mm/s), w (deg/s)
     float odo[3];             // commanded odometry: x, y (mm), yaw (deg)
     float th[NUM_JOINTS];     // joint angles written to the servos (deg)
+    float i_ma, v_bus;        // INA260 #1: total servo current (mA), battery voltage (V)
+    float gyro[3];            // IMU angular rate, body frame (deg/s): x forward, y left, z up
+    float acc[3];             // IMU acceleration, body frame (m/s^2); standing still: (0, 0, +9.8)
 };
 const char* FRAME_COLUMNS =
     "frame,t_ms,frame_us,state,gait,stance,clamps,phase,vx,vy,w,odo_x,odo_y,odo_yaw,"
-    "th0,th1,th2,th3,th4,th5,th6,th7,th8,th9,th10,th11,th12,th13,th14,th15,th16,th17";
+    "th0,th1,th2,th3,th4,th5,th6,th7,th8,th9,th10,th11,th12,th13,th14,th15,th16,th17,"
+    "i_mA,v_bus,gx,gy,gz,ax,ay,az";
 const int LOG_LEN = 96;
 
 QueueHandle_t cmd_box;        // length 1 mailbox: always the latest command
@@ -112,6 +137,8 @@ QueueHandle_t event_q;        // button events, none may be lost
 QueueHandle_t log_q;          // text lines for the report task
 QueueHandle_t tlm_q;          // Frame snapshots for the telemetry task (NEW)
 volatile bool recording = false;      // set by R,1 / R,0 (comm task), read by control task
+volatile bool ota_allowed = false;    // OTA (NEW): set by the control task: RELAXED, or parked + stopped
+volatile bool ota_active = false;     // OTA running: the control task stops writing the servos
 volatile uint32_t rec_session = 0;    // +1 each time recording starts (telemetry sends a header)
 
 // Who to send UDP replies to: the sender of the last valid packet (written by comm,
@@ -153,6 +180,106 @@ uint32_t n_frames = 0, n_overruns = 0, max_frame_us = 0;
 uint32_t n_rx_ok = 0, n_rx_bad = 0, n_seq_gaps = 0, n_events_lost = 0;
 uint32_t n_timeouts = 0, n_clamps = 0, n_ik_fail = 0;
 uint32_t n_udp_rx = 0, n_tlm_sent = 0, n_tlm_drop = 0;   // NEW
+uint32_t n_sens_err = 0;                                  // NEW: failed sensor reads
+volatile bool parked_now = false;                         // copy of the control task's "parked", for S
+
+// ---------------- sensors (stage 8, NEW) ----------------
+// Both chips sit on the same I2C bus as the PCA9685 boards and are read by the control task
+// itself, right after it writes the servos: one task owns the bus, so no locking is needed.
+// The two reads take ~0.5 ms at 400 kHz (frame budget 20 ms).
+const uint8_t INA_ADDR = 0x44;   // INA260 #1 (A1 pad bridged): replaces the J8-J9 jumper
+const uint8_t IMU_ADDR = 0x6A;   // LSM6DSOX
+bool ina_ok = false, imu_ok = false;
+float last_i_ma = NAN, last_v_bus = NAN;                  // for the 10 s report
+
+static bool i2c_write8(uint8_t dev, uint8_t reg, uint8_t v) {
+    Wire.beginTransmission(dev); Wire.write(reg); Wire.write(v);
+    return Wire.endTransmission() == 0;
+}
+static bool i2c_write16be(uint8_t dev, uint8_t reg, uint16_t v) {      // INA260 is big-endian
+    Wire.beginTransmission(dev); Wire.write(reg); Wire.write((uint8_t)(v >> 8)); Wire.write((uint8_t)v);
+    return Wire.endTransmission() == 0;
+}
+static bool i2c_read(uint8_t dev, uint8_t reg, uint8_t* buf, uint8_t n) {
+    Wire.beginTransmission(dev); Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;               // repeated start
+    if (Wire.requestFrom(dev, n) != n) return false;
+    for (int i = 0; i < n; i++) buf[i] = (uint8_t)Wire.read();
+    return true;
+}
+
+void sensors_init() {
+    uint8_t b[2] = {0, 0};
+    ina_ok = i2c_read(INA_ADDR, 0xFE, b, 2) && (b[0] << 8 | b[1]) == 0x5449;    // "TI"
+    if (ina_ok) i2c_write16be(INA_ADDR, 0x00, 0x6327);    // average 4 x 1.1 ms conversions (~9 ms), continuous
+    uint8_t who = 0;
+    imu_ok = i2c_read(IMU_ADDR, 0x0F, &who, 1) && who == 0x6C;
+    if (imu_ok) {
+        i2c_write8(IMU_ADDR, 0x12, 0x44);                 // CTRL3_C: block data update + auto-increment
+        i2c_write8(IMU_ADDR, 0x10, 0x58);                 // CTRL1_XL: accel 208 Hz, +-4 g
+        i2c_write8(IMU_ADDR, 0x11, 0x54);                 // CTRL2_G:  gyro  208 Hz, +-500 dps
+    }
+    Serial.printf("sensors: INA260 %s, IMU %s\n", ina_ok ? "OK" : "MISSING", imu_ok ? "OK" : "MISSING");
+}
+
+// Read both sensors into f. Missing or failed readings are NAN (empty in the plot, never 0).
+void sensors_read(Frame* f) {
+    f->i_ma = f->v_bus = NAN;
+    for (int k = 0; k < 3; k++) f->gyro[k] = f->acc[k] = NAN;
+    uint8_t b[12];
+    if (ina_ok) {
+        if (i2c_read(INA_ADDR, 0x01, b, 2) && i2c_read(INA_ADDR, 0x02, b + 2, 2)) {
+            f->i_ma = (int16_t)(b[0] << 8 | b[1]) * 1.25f;          // 1.25 mA per bit, signed
+            f->v_bus = (uint16_t)(b[2] << 8 | b[3]) * 1.25e-3f;     // 1.25 mV per bit
+        } else {
+            n_sens_err++;
+        }
+    }
+    if (imu_ok) {
+        if (i2c_read(IMU_ADDR, 0x22, b, 12)) {            // gyro x,y,z then accel x,y,z, little-endian
+            float g[3], a[3];
+            for (int k = 0; k < 3; k++) {
+                g[k] = (int16_t)(b[2 * k + 1] << 8 | b[2 * k]) * 17.50e-3f;              // dps
+                a[k] = (int16_t)(b[7 + 2 * k] << 8 | b[6 + 2 * k]) * 0.122e-3f * 9.80665f; // m/s^2
+            }
+            // Mounting (Sean, 2026-11-24): chip x forward, y right, z down.
+            // Body frame: x forward, y left, z up  ->  (x, -y, -z).
+            f->gyro[0] = g[0];  f->gyro[1] = -g[1];  f->gyro[2] = -g[2];
+            f->acc[0] = a[0];   f->acc[1] = -a[1];   f->acc[2] = -a[2];
+        } else {
+            n_sens_err++;
+        }
+    }
+    last_i_ma = f->i_ma;
+    last_v_bus = f->v_bus;
+}
+
+// (Re)start both PCA9685 boards. A PCA9685 wakes up asleep (no pulses) when it gets power, so
+// if the battery was switched on after the ESP32 booted, setup() talked to unpowered chips.
+// Doing it again before every stand-up makes the power-up order not matter.
+// Does a chip answer at this address? (a zero-length write; ~0.1 ms)
+static bool i2c_present(uint8_t addr) {
+    Wire.beginTransmission(addr);
+    return Wire.endTransmission() == 0;
+}
+volatile bool pca_ok = false;          // both PCA9685 answered at the last check
+
+// Returns false if a board does not answer. The Adafruit library never reports failed writes,
+// so without this check a loose ESP32 header looks like "RUN" with limp servos.
+bool pca_init() {
+    pca_ok = i2c_present(0x40) && i2c_present(0x41);
+    if (!pca_ok) {
+        return false;
+    }
+    left.begin();
+    left.setOscillatorFrequency(25800000);
+    left.setPWMFreq(50);
+    right.begin();
+    right.setOscillatorFrequency(26000000);
+    right.setPWMFreq(50);
+    Wire.setClock(400000);                                 // begin() may reset the bus speed
+    return true;
+}
 
 enum State { RELAXED, STANDUP, RUN, HOLD, HOMING };
 const char* STATE_NAMES[] = {"RELAXED", "STANDUP", "RUN", "HOLD", "HOMING"};
@@ -215,6 +342,9 @@ void control_task(void*) {
         uint32_t t0 = micros();
         uint32_t t_frame_ms = millis();
         esp_task_wdt_reset();
+        if (ota_active) {
+            continue;          // wireless upload running: keep the watchdog fed, touch nothing
+        }
         int frame_clamps = 0;                              // for the data log
         float cmd_log[3] = {0, 0, 0};
 
@@ -242,9 +372,15 @@ void control_task(void*) {
             if (ev == EV_PREV) gait_step = -1;
         }
 
+        // wireless upload only when nothing is moving (read by loop())
+        ota_allowed = (state == RELAXED) || (state == RUN && parked && walker.stopped);
+
         switch (state) {
         case RELAXED:
-            if (ev_a) {
+            if (ev_a && !pca_init()) {                     // in case the servo power came on late
+                log_msg("ERROR: PCA9685 0x40/0x41 not answering: check the ESP32 header contact");
+            } else if (ev_a) {
+                relax_all();
                 state = STANDUP;
                 counter = 0;
                 log_msg("state STANDUP");
@@ -376,13 +512,24 @@ void control_task(void*) {
         }
         }
 
+        // sensors (NEW): read every frame so the 10 s report and the log share one source
+        Frame f;
+        sensors_read(&f);
+        if (n_frames % 50 == 0) {                          // once a second: are the servo boards there?
+            bool ok = i2c_present(0x40) && i2c_present(0x41);
+            if (pca_ok && !ok) {
+                log_msg("ERROR: lost PCA9685 (servo boards): check the ESP32 header contact");
+            }
+            pca_ok = ok;
+        }
+        parked_now = parked;
+
         uint32_t dt_us = micros() - t0;
         if (dt_us > max_frame_us) max_frame_us = dt_us;
 
         // data log (NEW): copy this frame into the queue without waiting. If the telemetry
         // task is behind and the queue is full, the frame is dropped from the log only.
         if (recording) {
-            Frame f;
             f.frame = n_frames;
             f.t_ms = t_frame_ms;
             f.frame_us = (uint16_t)(dt_us > 65535 ? 65535 : dt_us);
@@ -406,13 +553,6 @@ void control_task(void*) {
 }
 
 // ---------------- comm task ----------------
-// State kept between lines (only the comm task touches it).
-struct CommState {
-    uint32_t last_seq = 0;
-    bool have_seq = false;
-    uint32_t last_event_id = 0;
-    bool have_event_id = false;
-};
 
 static bool push_event(char ev) {
     if (xQueueSend(event_q, &ev, 0) != pdTRUE) n_events_lost++;
@@ -450,8 +590,8 @@ bool handle_line(char* line, CommState* cs) {
 
     // S: status (NEW). Answered through the log, so it reaches serial and UDP alike.
     if (strcmp(fields[0], "S") == 0 && n == 1) {
-        log_msg("status state=%s gait=%s recording=%d", STATE_NAMES[state], GAITS[gait].name,
-                recording ? 1 : 0);
+        log_msg("status state=%s gait=%s recording=%d parked=%d", STATE_NAMES[state],
+                GAITS[gait].name, recording ? 1 : 0, parked_now ? 1 : 0);
         return true;
     }
 
@@ -559,7 +699,7 @@ void out_line(const char* text) {
 
 void report_task(void*) {
     char msg[LOG_LEN];
-    char line[256];
+    char line[320];
     uint32_t next = millis() + REPORT_MS;
     for (;;) {
         int32_t wait = (int32_t)(next - millis());
@@ -572,11 +712,13 @@ void report_task(void*) {
             max_frame_us = 0;
             snprintf(line, sizeof(line),
                      "T state=%s gait=%s frames=%u overruns=%u max_us=%u rx_ok=%u rx_bad=%u "
-                     "gaps=%u ev_lost=%u timeouts=%u clamps=%u ik_fail=%u udp_rx=%u tlm_sent=%u tlm_drop=%u",
+                     "gaps=%u ev_lost=%u timeouts=%u clamps=%u ik_fail=%u udp_rx=%u tlm_sent=%u tlm_drop=%u "
+                     "I=%.0fmA V=%.2f sens_err=%u pca=%s",
                      STATE_NAMES[state], GAITS[gait].name, (unsigned)n_frames, (unsigned)n_overruns,
                      (unsigned)max_us, (unsigned)n_rx_ok, (unsigned)n_rx_bad, (unsigned)n_seq_gaps,
                      (unsigned)n_events_lost, (unsigned)n_timeouts, (unsigned)n_clamps,
-                     (unsigned)n_ik_fail, (unsigned)n_udp_rx, (unsigned)n_tlm_sent, (unsigned)n_tlm_drop);
+                     (unsigned)n_ik_fail, (unsigned)n_udp_rx, (unsigned)n_tlm_sent, (unsigned)n_tlm_drop,
+                     (double)last_i_ma, (double)last_v_bus, (unsigned)n_sens_err, pca_ok ? "ok" : "MISSING");
             out_line(line);
             next += REPORT_MS;
         }
@@ -592,7 +734,7 @@ WiFiUDP udp_tlm;              // telemetry task only
 
 void telemetry_task(void*) {
     Frame f;
-    char line[400];
+    char line[512];
     uint32_t header_sent_for = 0;
     for (;;) {
         if (xQueueReceive(tlm_q, &f, portMAX_DELAY) != pdTRUE) {
@@ -609,6 +751,11 @@ void telemetry_task(void*) {
                          (double)f.odo[0], (double)f.odo[1], (double)f.odo[2]);
         for (int i = 0; i < NUM_JOINTS && k > 0 && k < (int)sizeof(line); i++) {
             k += snprintf(line + k, sizeof(line) - k, ",%.2f", (double)f.th[i]);
+        }
+        if (k > 0 && k < (int)sizeof(line)) {             // sensors (NEW); NAN prints as "nan"
+            snprintf(line + k, sizeof(line) - k, ",%.1f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f",
+                     (double)f.i_ma, (double)f.v_bus, (double)f.gyro[0], (double)f.gyro[1],
+                     (double)f.gyro[2], (double)f.acc[0], (double)f.acc[1], (double)f.acc[2]);
         }
         udp_send(udp_tlm, "D,", line);
         n_tlm_sent++;
@@ -627,7 +774,8 @@ void setup() {
     // WiFi access point (NEW). Started before the servos are touched; takes ~1 s.
     WiFi.mode(WIFI_AP);
     uint8_t mac[6];
-    WiFi.softAPmacAddress(mac);
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);                // read from the chip's eFuse; works before
+                                                           // the AP is up (softAPmacAddress() gives 0s then)
     char ssid[32];
     snprintf(ssid, sizeof(ssid), "%s-%02X%02X", WIFI_SSID_PREFIX, mac[4], mac[5]);
     bool ap_ok = WiFi.softAP(ssid, WIFI_PASSWORD);
@@ -638,14 +786,32 @@ void setup() {
     Serial.printf("WiFi %s: %s  password %s  ip %s  udp port %u\n", ap_ok ? "AP up" : "AP FAILED",
                   ssid, WIFI_PASSWORD, WiFi.softAPIP().toString().c_str(), (unsigned)CMD_PORT);
 
+    // Wireless upload (OTA, NEW). The new firmware is written into the second app slot of
+    // the flash while this one keeps running; on success the chip restarts into it. If the
+    // partition scheme has no second slot, OTA cannot work: pick a scheme "with OTA".
+    if (esp_ota_get_next_update_partition(NULL) == NULL) {
+        Serial.println("WARNING: no OTA partition. Tools > Partition Scheme: Default 4MB with spiffs");
+    }
+    ArduinoOTA.setHostname(ssid);                          // shows up as hexapod-xxxx in the IDE
+    ArduinoOTA.setPassword(WIFI_PASSWORD);
+    ArduinoOTA.onStart([]() {
+        ota_active = true;                                 // control task stops at its next frame
+        Serial.println("OTA: upload started, servos hold their position");
+    });
+    ArduinoOTA.onEnd([]() {
+        Serial.println("OTA: done, restarting (servos will go limp)");
+    });
+    ArduinoOTA.onError([](ota_error_t e) {
+        Serial.printf("OTA: failed (error %u), old firmware keeps running\n", (unsigned)e);
+        ota_active = false;                                // carry on as before
+    });
+    ArduinoOTA.begin();
+
     Wire.begin();
-    left.begin();
-    left.setOscillatorFrequency(25800000);
-    left.setPWMFreq(50);
-    right.begin();
-    right.setOscillatorFrequency(26000000);
-    right.setPWMFreq(50);
-    Wire.setClock(400000);
+    if (!pca_init()) {
+        Serial.println("ERROR: PCA9685 0x40/0x41 not answering (ESP32 header contact? servo power off?)");
+    }
+    sensors_init();                                        // NEW: INA260 + IMU
     relax_all();
     digitalWrite(OE_LEFT, LOW);
     digitalWrite(OE_RIGHT, LOW);
@@ -683,5 +849,12 @@ void setup() {
 }
 
 void loop() {
-    vTaskDelete(NULL);         // all work happens in the four tasks
+    // All robot work happens in the four tasks. This Arduino loop task (priority 1, core 1)
+    // only answers wireless uploads. ArduinoOTA.handle() blocks for the whole upload
+    // (~10-30 s); that is fine here because the control task keeps running (and feeding the
+    // watchdog) on its own. Only listen while the robot is not moving.
+    if (ota_allowed || ota_active) {
+        ArduinoOTA.handle();
+    }
+    delay(50);
 }
