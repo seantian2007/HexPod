@@ -53,15 +53,27 @@ class _Link:
         self._event_id = int(time.time() * 1000) & 0xFFFFFFFF
         self._csv = None
         self._csv_lock = threading.Lock()
+        self._cols = None                     # column names from the last H line
+        self.frame = None                     # latest D frame as a dict (while recording), or None
+        self.frame_time = 0.0                 # time.time() when it arrived
 
     # -- sending --
     def send(self, line):
         raise NotImplementedError
 
     def event(self, x):
-        """Button event x in 'ABNPZ'. Numbered so the ESP32 runs it once even if copies arrive."""
+        """Button event x in 'ABNPZM'. Numbered so the ESP32 runs it once even if copies arrive."""
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
-        line = f'E,{self._event_id},{x}'
+        self._send_numbered(f'E,{self._event_id},{x}')
+
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50):
+        """Wall probe (stage 8): side 'L' = leg L2 to the left, 'F' = leg L1 forward,
+        'A' / 'P' = L2 to the left with the toe 60 mm forward / backward (wall angle).
+        The robot answers with a log line 'probe side=.. contact=.. ext=..'. Numbered like events."""
+        self._event_id = (self._event_id + 1) & 0xFFFFFFFF
+        self._send_numbered(f'Q,{self._event_id},{side},{thresh_ma:.0f},{max_mm:.0f},{lift_mm:.0f}')
+
+    def _send_numbered(self, line):
         self.send(line)
         for k in range(1, self._copies()):
             threading.Timer(k * EVENT_GAP, self.send, args=(line,)).start()
@@ -111,6 +123,14 @@ class _Link:
         with self._csv_lock:
             if self._csv:
                 self._csv.write(text + '\n')  # H = column names, D = one frame: both are CSV lines
+        # also keep the latest frame for scripts that react to it (utils/robot.py)
+        if kind == 'H':
+            self._cols = text.split(',')
+        elif kind == 'D' and self._cols:
+            vals = text.split(',')
+            if len(vals) == len(self._cols):
+                self.frame = {k: float(v) for k, v in zip(self._cols, vals)}   # 'nan' -> nan
+                self.frame_time = time.time()
 
     def close(self):
         if self.recording:

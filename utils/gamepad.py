@@ -14,7 +14,7 @@ TRIGGER_REST = -1.0              # trigger reading when released (-1 on Mac + Xb
 BUTTONS = dict(reset=0,          # A
                quit=1,           # B
                dance=2,          # X
-               pose=3)           # Y
+               pose=3)           # Y (esp_teleop.py: mark)
 DPAD = 'hat'                     # 'hat' = hat 0; or dict(up=.., down=.., left=.., right=..) if the D-pad is buttons
 
 
@@ -103,10 +103,13 @@ class GamePad(_Pad):
         if DPAD == 'hat':
             hx, hy = j.get_hat(0) if j.get_numhats() > 0 else (0, 0)
             btn['gait_prev'], btn['gait_next'] = int(hx < 0), int(hx > 0)
+            btn['probe_front'], btn['probe_side'] = int(hy > 0), int(hy < 0)
         else:
             nb = j.get_numbuttons()
             btn['gait_prev'] = j.get_button(DPAD['left']) if DPAD['left'] < nb else 0
             btn['gait_next'] = j.get_button(DPAD['right']) if DPAD['right'] < nb else 0
+            btn['probe_front'] = j.get_button(DPAD['up']) if DPAD.get('up', 99) < nb else 0
+            btn['probe_side'] = j.get_button(DPAD['down']) if DPAD.get('down', 99) < nb else 0
         return axes, btn
 
 

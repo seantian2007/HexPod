@@ -111,16 +111,18 @@ def main():
             link.stop_recording()
         odo = dict(kv.split('=') for kv in line.split()[2:] if '=' in kv)
         x, y, yaw = float(odo['x']), float(odo['y']), float(odo['yaw'])
-        print(f'\ncommanded: x {x:.1f} mm, y {y:.1f} mm, yaw {yaw:.1f} deg')
+        imu = float(odo.get('imu_yaw', 'nan'))        # NEW firmware: gyro heading (nan = no bias yet)
+        print(f'\ncommanded: x {x:.1f} mm, y {y:.1f} mm, yaw {yaw:.1f} deg;  IMU yaw {imu:.1f} deg')
 
         if args.mode == 'straight':
             d = float(input('measured distance moved (mm): '))
             h = float(input('measured heading change (deg, left +): '))
             err = (d - math.hypot(x, y)) / math.hypot(x, y) * 100
-            print(f'distance error {err:+.1f} %  (goal |err| <= 10 %),  heading {h - yaw:+.1f} deg  (goal <= 5)')
+            print(f'distance error {err:+.1f} %  (goal |err| <= 10 %),  heading {h - yaw:+.1f} deg  (goal <= 5),'
+                  f'  IMU heading error {h - imu:+.1f} deg')
         else:
             a = float(input('measured turn (deg, left +): '))
-            print(f'turn error {a - yaw:+.1f} deg  (goal |err| <= 10)')
+            print(f'turn error {a - yaw:+.1f} deg  (goal |err| <= 10),  IMU error {a - imu:+.1f} deg')
     except TimeoutError as e:
         print(f'\n{e}')
     except KeyboardInterrupt:

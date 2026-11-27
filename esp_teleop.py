@@ -11,6 +11,9 @@ Run from code/:
   D-pad L/R    previous / next gait (switches once all feet are down)
   X            start / stop recording -> logs/<date>_<time>.csv (WiFi only)
                columns include i_mA, v_bus (INA260) and gx..az (IMU, body frame)
+  Y            mark: +1 on the log's "mark" column (label an event, e.g. a wall bump)
+  D-pad down   probe for a wall on the left with leg L2 (robot must be standing still)
+  D-pad up     probe for a wall in front with leg L1
 """
 import argparse
 import time
@@ -19,6 +22,7 @@ from utils.esp_link import add_link_args, open_link
 from utils.gamepad import GamePad
 
 RATE = 20          # Hz; the ESP32 stops walking if nothing arrives for 300 ms
+PROBE = dict(thresh_ma=150, max_mm=95, lift_mm=50)   # D-pad probes; see probe_test.py for tuning
 
 
 def main():
@@ -55,6 +59,12 @@ def main():
                 link.event('N')
             if joy.pressed('gait_prev'):
                 link.event('P')
+            if joy.pressed('pose'):    # button Y
+                link.event('M')
+            if joy.pressed('probe_side'):
+                link.probe('L', **PROBE)
+            if joy.pressed('probe_front'):
+                link.probe('F', **PROBE)
             if joy.pressed('dance'):   # button X
                 if link.recording:
                     link.stop_recording()

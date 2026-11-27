@@ -26,7 +26,17 @@
 //                            each event 3 times over UDP, see "events" below)
 //   E,<x>                    old form, no id (still accepted)
 //        x = A stand up / reset   B stop and park   N / P next / previous gait
-//            Z zero the commanded odometry (NEW, used by walk_test.py)
+//            Z zero the commanded odometry and the IMU heading (used by walk_test.py)
+//            M mark: +1 on the "mark" column of the data log (X4, gamepad Y)
+//   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>
+//                            NEW (stage 8): probe for a wall while standing still. side L = leg L2
+//                            reaches out to the left, F = leg L1 reaches forward. The leg lifts by
+//                            lift_mm, then moves out slowly until the total current rises more
+//                            than thresh_mA above its free-air value (contact) or it has moved
+//                            max_mm (no wall); then it goes back and down. thresh 0 = never
+//                            stop on current (measure the free-air curve). Answer: one log line
+//                            "probe side=L contact=1 ext=.. x=.. y=.. z=.. base=.. peak=..".
+//                            Only while RUN, unparked and the walker is stopped.
 //   S                        NEW: reply with one "status ..." log line
 //   R,1 / R,0                NEW: start / stop the per-frame data log
 //   P,<n>                    NEW: ping, UDP only; answered at once with the same line
@@ -36,7 +46,9 @@
 //   D,<values> one control frame (50 Hz while recording)
 //   P,<n>      ping answer
 // Each time the walker stops it reports the commanded odometry since stand-up (or the last
-// Z): "stopped: odo x=.. y=.. yaw=..", x forward, y left, yaw CCW. Used by walk_test.py.
+// Z): "stopped: odo x=.. y=.. yaw=.. imu_yaw=..", x forward, y left, yaw CCW. Used by walk_test.py.
+// imu_yaw (NEW) is the gyro z integral; the gyro bias is re-measured whenever the robot stands
+// still for more than 1.5 s (zero-velocity update), see "IMU heading" in the control task.
 //
 // Safety layers (unchanged):
 //   1 command timeout: no valid command for 300 ms -> sticks = 0, Walker settles and stops
@@ -96,7 +108,15 @@ struct Command {
     float lx, ly, rx;
     uint32_t t_ms;            // when it arrived (millis), used by the timeout
 };
-enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZERO = 'Z' };
+enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZERO = 'Z', EV_MARK = 'M' };
+
+// One wall probe request (NEW, stage 8), from a Q line.
+struct ProbeReq {
+    char side;                // 'L' = leg L2 to the left, 'F' = leg L1 forward
+    float thresh_ma;          // contact = current this much above the free-air value; 0 = never
+    float max_mm;             // how far the toe moves out at most
+    float lift_mm;            // how high the toe lifts first
+};
 
 // State the comm task keeps between lines (only the comm task touches it).
 // Defined up here (not next to comm_task) because the Arduino IDE adds a prototype for
@@ -107,6 +127,8 @@ struct CommState {
     bool have_seq = false;
     uint32_t last_event_id = 0;
     bool have_event_id = false;
+    uint32_t last_probe_id = 0;   // NEW: Q lines are numbered like events
+    bool have_probe_id = false;
 };
 
 // One control frame for the data log (NEW). The control task fills it at the end of the
@@ -125,17 +147,22 @@ struct Frame {
     float i_ma, v_bus;        // INA260 #1: total servo current (mA), battery voltage (V)
     float gyro[3];            // IMU angular rate, body frame (deg/s): x forward, y left, z up
     float acc[3];             // IMU acceleration, body frame (m/s^2); standing still: (0, 0, +9.8)
+    float imu_yaw, gz_bias;   // NEW: gyro heading (deg, CCW +) and the bias it subtracts (deg/s)
+    uint16_t mark;            // NEW: number of M events so far (X4 labels)
+    uint8_t probe;            // NEW: probe phase, 0 idle 1 lift 2 extend 3 retract 4 lower 5 shift 6 unshift
+    float probe_ext;          // NEW: how far the probe toe has moved out (mm)
 };
 const char* FRAME_COLUMNS =
     "frame,t_ms,frame_us,state,gait,stance,clamps,phase,vx,vy,w,odo_x,odo_y,odo_yaw,"
     "th0,th1,th2,th3,th4,th5,th6,th7,th8,th9,th10,th11,th12,th13,th14,th15,th16,th17,"
-    "i_mA,v_bus,gx,gy,gz,ax,ay,az";
-const int LOG_LEN = 96;
+    "i_mA,v_bus,gx,gy,gz,ax,ay,az,imu_yaw,gz_bias,mark,probe,probe_ext";
+const int LOG_LEN = 128;                                   // probe result lines are ~95 characters
 
 QueueHandle_t cmd_box;        // length 1 mailbox: always the latest command
 QueueHandle_t event_q;        // button events, none may be lost
 QueueHandle_t log_q;          // text lines for the report task
 QueueHandle_t tlm_q;          // Frame snapshots for the telemetry task (NEW)
+QueueHandle_t probe_q;        // NEW: wall probe requests (length 2)
 volatile bool recording = false;      // set by R,1 / R,0 (comm task), read by control task
 volatile bool ota_allowed = false;    // OTA (NEW): set by the control task: RELAXED, or parked + stopped
 volatile bool ota_active = false;     // OTA running: the control task stops writing the servos
@@ -318,6 +345,244 @@ void relax_all() {
     }
 }
 
+// ---------------- wall probe (stage 8, NEW) ----------------
+// While the walker is stopped, all six feet are at F_DEFAULT. A probe moves ONE toe:
+//   LIFT  straight up by lift_mm                     (the other 5 legs keep the body up:
+//   OUT   slowly outward (L2: +y, L1: +x)              the body centre stays >= 130 mm
+//   BACK  back to above its standing spot              inside their support polygon)
+//   DOWN  down onto the floor again
+// Contact = the total servo current (INA260) is more than thresh_mA above its free-air value
+// for PROBE_CONFIRM frames in a row. Free air = the mean of the first PROBE_BASE_FRAMES frames of
+// OUT. The body does not move, so the commanded odometry does not change.
+// Reach was checked with the IK: lift 10..50 mm and up to 95 mm out are inside every joint
+// range for both legs, so a probe never trips the IK safety layer.
+// Sides A / P (X6, NEW): L2 to the left like L, but the toe first moves PROBE_DX forward (A)
+// or backward (P) while it lifts. Two probes A + P see the wall 2*PROBE_DX apart along the
+// body, so the angle to the wall comes out without walking (walking slips sideways).
+// IK checked: dx +-60, lift 50, out 0..95 mm stays inside every joint range.
+const float PROBE_V_LIFT = 50.0f;      // mm/s, up and down
+const float PROBE_V_OUT = 20.0f;       // mm/s, slow: 0.4 mm per frame, so contact is caught early
+const float PROBE_V_BACK = 50.0f;      // mm/s
+const float PROBE_DX = 60.0f;          // mm, toe shift along x for sides A (+) and P (-)
+// Wall height (X7, NEW): side L may lift up to PROBE_LIFT_MAX. Above ~55 mm the toe cannot go
+// straight up any more (femur limit 75 deg), so while it is high it must stay at least
+// probe_ext_min(z) out. Table from the IK with ~5 mm margin; the whole path is checked
+// (lift 0..90 at ext = probe_ext_min, and out to 95 mm at every lift from 25 to 90 mm).
+// Sides F, A and P keep the old 50 mm limit.
+// Body shift (X7b, NEW): for lifts above PROBE_SHIFT_ABOVE the body first slides PROBE_SHIFT mm
+// to the RIGHT (body IK, all six feet stay planted), so L2's coxa is 30 mm further from its toe.
+// That is like standing 30 mm further from the wall: the toe can go higher before it has to
+// move out, and the lift may go up to PROBE_LIFT_MAX. Feet and ext stay in the standing body
+// frame, so ext / gap mean the same as before. Low probes do not shift: the shifted leg is
+// straighter, and a straight leg feels the wall badly (X6).
+// IK checked (S = 30): the 5 stance legs (coxa <= 10, femur 22..34, tibia 85..121), and L2 on the
+// whole path with the tables below (~5 mm margin each side).
+const float PROBE_LIFT_MAX = 150.0f;
+const float PROBE_SHIFT = 30.0f;       // mm to the right
+const float PROBE_SHIFT_ABOVE = 60.0f; // shift only for lifts above this (mm)
+const float PROBE_V_SHIFT = 30.0f;     // mm/s, 1 s each way
+const int PROBE_SN = 13;
+const float PROBE_SZ[PROBE_SN] = {0, 20, 40, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150};  // toe lift (mm)
+const float PROBE_SEMIN[PROBE_SN] = {0, 0, 0, 0, 0, 0, 5, 11, 16, 20, 23, 25, 27};          // least ext, shifted
+const float PROBE_SEMAX[PROBE_SN] = {50, 59, 65, 69, 70, 71, 71, 71, 70, 69, 67, 65, 62};   // most ext, shifted
+const float PROBE_EMIN_Z[6] = {0, 50, 60, 70, 80, 90};   // toe lift (mm)
+const float PROBE_EMIN_E[6] = {0, 0, 10, 20, 30, 37};    // least distance out at that lift (mm)
+float probe_ext_min(float z) {
+    if (z <= PROBE_EMIN_Z[0]) return PROBE_EMIN_E[0];
+    for (int k = 1; k < 6; k++) {
+        if (z <= PROBE_EMIN_Z[k]) {
+            float f = (z - PROBE_EMIN_Z[k - 1]) / (PROBE_EMIN_Z[k] - PROBE_EMIN_Z[k - 1]);
+            return PROBE_EMIN_E[k - 1] + f * (PROBE_EMIN_E[k] - PROBE_EMIN_E[k - 1]);
+        }
+    }
+    return PROBE_EMIN_E[5];
+}
+float probe_table(const float* zt, const float* et, int n, float z) {
+    if (z <= zt[0]) return et[0];
+    for (int k = 1; k < n; k++) {
+        if (z <= zt[k]) return et[k - 1] + (z - zt[k - 1]) / (zt[k] - zt[k - 1]) * (et[k] - et[k - 1]);
+    }
+    return et[n - 1];
+}
+const int PROBE_BASE_FRAMES = 10;      // 0.2 s (4 mm) of free-air current
+const int PROBE_CONFIRM = 2;           // frames in a row above the threshold (X5: 3 retracted too late)
+const float PROBE_HARD_MA = 1500.0f;   // stop at this rise even when thresh is 0 (servo protection)
+
+enum ProbePhase { PR_IDLE = 0, PR_LIFT = 1, PR_OUT = 2, PR_BACK = 3, PR_DOWN = 4, PR_SHIFT = 5, PR_UNSHIFT = 6 };
+
+struct Probe {
+    ProbePhase phase = PR_IDLE;
+    ProbeReq req;
+    int leg = 4;               // leg index (R1, R2, R3, L1, L2, L3): 3 = L1, 4 = L2
+    float dir[2] = {0, 1};     // direction the toe moves out, body frame
+    float dx0 = 0;             // x shift of the toe once lifted (sides A / P), mm
+    float z_up = 0, ext = 0;   // toe height above standing, distance moved out (mm)
+    bool shifted = false;      // this probe slides the body right first (high lifts, side L)
+    float shift = 0;           // how far the body is to the right now (mm)
+    double base_sum = 0;
+    int base_n = 0, over = 0;
+    float base = 0, peak = 0, ext_hit = 0;
+    bool contact = false;
+    const char* why = "";
+
+    bool start(const ProbeReq& r) {
+        dx0 = 0;
+        if (r.side == 'L') { leg = 4; dir[0] = 0; dir[1] = 1; }
+        else if (r.side == 'F') { leg = 3; dir[0] = 1; dir[1] = 0; }
+        else if (r.side == 'A') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = PROBE_DX; }
+        else if (r.side == 'P') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = -PROBE_DX; }
+        else return false;
+        req = r;
+        req.max_mm = fminf(fmaxf(req.max_mm, 10.0f), 95.0f);
+        req.lift_mm = fminf(fmaxf(req.lift_mm, 10.0f), r.side == 'L' ? PROBE_LIFT_MAX : 50.0f);
+        shifted = r.side == 'L' && req.lift_mm > PROBE_SHIFT_ABOVE;
+        if (shifted) req.max_mm = fminf(req.max_mm, emax(req.lift_mm));
+        z_up = ext = 0;
+        shift = 0;
+        base_sum = 0;
+        base_n = over = 0;
+        base = peak = ext_hit = 0;
+        contact = false;
+        why = "";
+        phase = shifted ? PR_SHIFT : PR_LIFT;
+        return true;
+    }
+
+    // least / most distance out at toe lift z for this probe
+    float emin(float z) const {
+        return shifted ? probe_table(PROBE_SZ, PROBE_SEMIN, PROBE_SN, z) : probe_ext_min(z);
+    }
+    float emax(float z) const { return probe_table(PROBE_SZ, PROBE_SEMAX, PROBE_SN, z); }
+
+    // Toe of the probing leg (body frame) for a given distance out.
+    void toe(float e, float out[3]) const {
+        // the x shift grows with the lift, so the toe leaves and lands on its standing spot
+        out[0] = F_DEFAULT[leg][0] + dx0 * (z_up / req.lift_mm) + dir[0] * e;
+        out[1] = F_DEFAULT[leg][1] + dir[1] * e;
+        out[2] = F_DEFAULT[leg][2] + z_up;
+    }
+
+    // One frame. i_ma: last total current reading (NAN if missing). abort: stop now (button B).
+    // Writes all six feet. Returns true on the frame the probe finishes.
+    bool step(float i_ma, bool abort, float feet[NUM_LEGS][3]) {
+        bool done = false;
+        if (abort && phase == PR_SHIFT) phase = PR_UNSHIFT;
+        if (abort && (phase == PR_LIFT || phase == PR_OUT)) {
+            contact = false;
+            why = "aborted";
+            phase = PR_BACK;
+        }
+        switch (phase) {
+        case PR_IDLE:
+            break;
+        case PR_SHIFT:
+            shift += PROBE_V_SHIFT * (float)DT;
+            if (shift >= PROBE_SHIFT) {
+                shift = PROBE_SHIFT;
+                phase = PR_LIFT;
+            }
+            break;
+        case PR_UNSHIFT:
+            shift -= PROBE_V_SHIFT * (float)DT;
+            if (shift <= 0) {
+                shift = 0;
+                phase = PR_IDLE;
+                done = true;
+            }
+            break;
+        case PR_LIFT:
+            z_up += PROBE_V_LIFT * (float)DT;
+            if (z_up >= req.lift_mm) {
+                z_up = req.lift_mm;
+                phase = PR_OUT;
+            }
+            ext = fmaxf(ext, emin(z_up));   // high lifts: move out while going up
+            break;
+        case PR_OUT: {
+            // i_ma was measured after last frame's move, i.e. with the toe at the current ext
+            if (isfinite(i_ma)) {
+                if (base_n < PROBE_BASE_FRAMES) {
+                    base_sum += i_ma;
+                    base_n++;
+                    base = (float)(base_sum / base_n);
+                    peak = base;
+                } else {
+                    if (i_ma > peak) peak = i_ma;
+                    float rise = i_ma - base;
+                    bool hit = (req.thresh_ma > 0 && rise > req.thresh_ma) || rise > PROBE_HARD_MA;
+                    if (hit) {
+                        if (over == 0) ext_hit = ext;     // where it started: closest to the wall
+                        over++;
+                    } else {
+                        over = 0;
+                    }
+                    if (over >= PROBE_CONFIRM) {
+                        contact = true;
+                        why = (req.thresh_ma > 0 && rise > req.thresh_ma) ? "current" : "hard_limit";
+                        phase = PR_BACK;
+                        break;
+                    }
+                }
+            }
+            float next = ext + PROBE_V_OUT * (float)DT;
+            if (next > req.max_mm) {
+                contact = false;
+                why = "max_reach";
+                phase = PR_BACK;
+                break;
+            }
+            ext = next;
+            break;
+        }
+        case PR_BACK:
+            ext -= PROBE_V_BACK * (float)DT;
+            if (ext <= emin(z_up)) {    // 0 for lifts up to 50 mm
+                ext = emin(z_up);
+                phase = PR_DOWN;
+            }
+            break;
+        case PR_DOWN:
+            z_up -= PROBE_V_LIFT * (float)DT;
+            if (z_up < 0) z_up = 0;
+            ext = fminf(ext, emin(z_up));   // come back in while going down
+            if (z_up <= 0) {
+                z_up = 0;
+                ext = 0;
+                if (shifted) {
+                    phase = PR_UNSHIFT;      // slide the body back before reporting
+                } else {
+                    phase = PR_IDLE;
+                    done = true;
+                }
+            }
+            break;
+        }
+        for (int i = 0; i < NUM_LEGS; i++) {
+            for (int a = 0; a < 3; a++) feet[i][a] = F_DEFAULT[i][a];
+        }
+        toe(ext, feet[leg]);
+        return done;
+    }
+
+    // Body pose for body_ik while probing: shifted right by `shift` mm (y is to the left).
+    void pose(float out[6]) const {
+        for (int k = 0; k < 6; k++) out[k] = 0;
+        out[1] = -shift;
+    }
+};
+Probe probe;                   // control task only
+
+// ---------------- IMU heading (stage 8, NEW) ----------------
+// imu_yaw = integral of (gz - gz_bias). The bias is measured again every time the robot stands
+// still (RUN, walker stopped, no probe): after STILL_SETTLE_FRAMES of standing, the mean gz of
+// that still period becomes the bias once it has at least BIAS_MIN_FRAMES samples.
+// X1 (2026-11-25): bias 0.69 deg/s creeping +0.01 over 5 min; one bias for 5 min = 3.5 deg drift,
+// re-measured = 0.65 deg. A still period whose gz wobbles (std > BIAS_MAX_STD: someone is moving
+// the robot or a wall by hand) is not used: in X5 such periods gave biases of 0.44 and 1.06.
+const int STILL_SETTLE_FRAMES = 25;    // 0.5 s for the body to stop rocking
+const int BIAS_MIN_FRAMES = 50;        // 1 s of samples (noise 0.09 deg/s -> bias +-0.013)
+const float BIAS_MAX_STD = 0.3f;       // deg/s; standing still the gyro noise is 0.09
+
 // ---------------- control task ----------------
 Walker walker(TRIPOD, GAIT_CFG[TRIPOD].T, BODY_HEIGHT);
 CommandShaper shaper;
@@ -330,9 +595,14 @@ void control_task(void*) {
     bool parked = false;       // after B: ignore sticks until A
     bool was_fresh = false;
     double odo_x = 0, odo_y = 0, odo_yaw = 0;   // commanded body motion since stand-up (mm, mm, deg)
+    double imu_yaw = 0;        // NEW: gyro heading since stand-up / Z (deg, CCW +)
+    float gz_bias = 0;         // NEW: gyro z bias (deg/s), valid once bias_ready
+    bool bias_ready = false;
+    double bias_sum = 0, bias_sq = 0;
+    int bias_n = 0, still_frames = 0;
+    uint16_t mark = 0;         // NEW: M events (X4 labels)
     int counter = 0;           // frames spent in STANDUP / HOMING
     float hold_from[NUM_JOINTS];
-    const float zero_pose[6] = {0, 0, 0, 0, 0, 0};
 
     TickType_t wake = xTaskGetTickCount();
     for (;;) {
@@ -368,8 +638,20 @@ void control_task(void*) {
             if (ev == EV_A) ev_a = true;
             if (ev == EV_B) ev_b = true;
             if (ev == EV_ZERO) ev_zero = true;
+            if (ev == EV_MARK) {
+                mark++;
+                log_msg("mark %u", (unsigned)mark);
+            }
             if (ev == EV_NEXT) gait_step = 1;
             if (ev == EV_PREV) gait_step = -1;
+        }
+
+        // wall probe request (NEW): only RUN can start one; anything else answers right away
+        ProbeReq preq;
+        bool have_preq = xQueueReceive(probe_q, &preq, 0) == pdTRUE;
+        if (have_preq && state != RUN) {
+            log_msg("probe refused: robot is %s, not RUN", STATE_NAMES[state]);
+            have_preq = false;
         }
 
         // wireless upload only when nothing is moving (read by loop())
@@ -402,6 +684,7 @@ void control_task(void*) {
                 parked = false;
                 pending_gait = -1;
                 odo_x = odo_y = odo_yaw = 0;
+                imu_yaw = 0;
                 state = RUN;
                 log_msg("state RUN, gait %s", GAITS[gait].name);
             }
@@ -424,6 +707,7 @@ void control_task(void*) {
                 parked = false;
                 pending_gait = -1;
                 odo_x = odo_y = odo_yaw = 0;
+                imu_yaw = 0;
                 state = RUN;
                 log_msg("state RUN, gait %s", GAITS[gait].name);
             }
@@ -450,17 +734,32 @@ void control_task(void*) {
             }
             if (ev_zero) {
                 odo_x = odo_y = odo_yaw = 0;
+                imu_yaw = 0;
                 log_msg("odo reset");
+            }
+            if (have_preq) {
+                if (probe.phase != PR_IDLE) {
+                    log_msg("probe refused: already probing");
+                } else if (parked || pending_gait >= 0 || !walker.stopped) {
+                    log_msg("probe refused: stop walking first (and unpark with A)");
+                } else if (!ina_ok && preq.thresh_ma > 0) {
+                    log_msg("probe refused: no INA260, cannot feel contact");
+                } else if (!probe.start(preq)) {
+                    log_msg("probe refused: side must be L, F, A or P");
+                } else {
+                    log_msg("probe %c: start, thresh %.0f mA, max %.0f mm, lift %.0f mm", preq.side,
+                            (double)probe.req.thresh_ma, (double)probe.req.max_mm, (double)probe.req.lift_mm);
+                }
             }
 
             // same order as one frame of telop.py (checked by test/golden_walk.py)
             float cmd[3];
-            if (pending_gait >= 0 || parked) {
+            if (pending_gait >= 0 || parked || probe.phase != PR_IDLE) {
                 shaper.shape(0, 0, 0, (float)DT, cmd);
             } else {
                 shaper.shape(c.lx, c.ly, c.rx, (float)DT, cmd);
             }
-            if (gait_step != 0 && pending_gait < 0) {
+            if (gait_step != 0 && pending_gait < 0 && probe.phase == PR_IDLE) {
                 pending_gait = ((int)gait + gait_step + NUM_GAITS) % NUM_GAITS;
                 log_msg("switching to %s once all feet are down", GAITS[pending_gait].name);
             }
@@ -474,9 +773,28 @@ void control_task(void*) {
             }
 
             float feet[NUM_LEGS][3], th6[NUM_LEGS][3];
+            float pose[6] = {0, 0, 0, 0, 0, 0};    // NEW: the probe may slide the body sideways
             int status[NUM_LEGS];
             bool was_stopped = walker.stopped;
-            walker.step(cmd[0], cmd[1], cmd[2], DT, feet);
+            if (probe.phase != PR_IDLE) {
+                // probing (NEW): the walker is not stepped, so it stays stopped with its feet at
+                // F_DEFAULT and the odometry stays put; the probe moves one toe
+                bool fin = probe.step(last_i_ma, ev_b, feet);
+                probe.pose(pose);
+                if (fin) {
+                    float c3[3];
+                    probe.toe(probe.ext_hit, c3);
+                    if (!probe.contact) c3[0] = c3[1] = c3[2] = NAN;
+                    log_msg("probe side=%c contact=%d ext=%.1f x=%.1f y=%.1f z=%.1f base=%.0f peak=%.0f by=%s",
+                            probe.req.side, probe.contact ? 1 : 0,
+                            (double)(probe.contact ? probe.ext_hit : probe.req.max_mm),
+                            (double)c3[0], (double)c3[1], (double)c3[2],
+                            (double)probe.base, (double)probe.peak, probe.why);
+                }
+                cmd[0] = cmd[1] = cmd[2] = 0;
+            } else {
+                walker.step(cmd[0], cmd[1], cmd[2], DT, feet);
+            }
             memcpy(cmd_log, cmd, sizeof(cmd_log));
 
             // commanded odometry: the stance feet push the body by exactly cmd * dt
@@ -488,10 +806,11 @@ void control_task(void*) {
                 odo_yaw += w * DT;
             }
             if (!was_stopped && walker.stopped) {
-                log_msg("stopped: odo x=%.1f mm y=%.1f mm yaw=%.1f deg", odo_x, odo_y, odo_yaw);
+                log_msg("stopped: odo x=%.1f mm y=%.1f mm yaw=%.1f deg imu_yaw=%.1f deg",
+                        odo_x, odo_y, odo_yaw, imu_yaw);
             }
 
-            if (!body_ik(zero_pose, feet, th6, status)) {  // layer 2
+            if (!body_ik(pose, feet, th6, status)) {  // layer 2
                 n_ik_fail++;
                 for (int i = 0; i < NUM_LEGS; i++) {
                     if (status[i] != IK_OK) {
@@ -523,6 +842,37 @@ void control_task(void*) {
             pca_ok = ok;
         }
         parked_now = parked;
+
+        // IMU heading (NEW), see the comment above the control task
+        bool still = state == RUN && walker.stopped && probe.phase == PR_IDLE;
+        float gz = f.gyro[2];
+        if (still) {
+            still_frames++;
+        } else {
+            still_frames = 0;
+            bias_sum = 0;
+            bias_sq = 0;
+            bias_n = 0;
+        }
+        if (still && still_frames > STILL_SETTLE_FRAMES && isfinite(gz)) {
+            bias_sum += gz;
+            bias_sq += (double)gz * gz;
+            bias_n++;
+            double mean = bias_sum / bias_n;
+            double var = bias_sq / bias_n - mean * mean;
+            if (bias_n >= BIAS_MIN_FRAMES && var < (double)BIAS_MAX_STD * BIAS_MAX_STD) {
+                gz_bias = (float)mean;
+                bias_ready = true;
+            }
+        }
+        if (bias_ready && isfinite(gz) && state != RELAXED && state != STANDUP) {
+            imu_yaw += (gz - gz_bias) * DT;
+        }
+        f.imu_yaw = bias_ready ? (float)imu_yaw : NAN;
+        f.gz_bias = bias_ready ? gz_bias : NAN;
+        f.mark = mark;
+        f.probe = (uint8_t)probe.phase;
+        f.probe_ext = probe.ext;
 
         uint32_t dt_us = micros() - t0;
         if (dt_us > max_frame_us) max_frame_us = dt_us;
@@ -574,7 +924,7 @@ bool handle_line(char* line, CommState* cs) {
     // computer sends the copies of one event back to back.
     if (strcmp(fields[0], "E") == 0 && (n == 2 || n == 3)) {
         const char* x = fields[n - 1];
-        if (strlen(x) != 1 || !strchr("ABNPZ", x[0])) return false;
+        if (strlen(x) != 1 || !strchr("ABNPZM", x[0])) return false;
         if (n == 3) {
             char* end;
             uint32_t id = strtoul(fields[1], &end, 10);
@@ -586,6 +936,26 @@ bool handle_line(char* line, CommState* cs) {
             cs->have_event_id = true;
         }
         return push_event(x[0]);
+    }
+
+    // Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>: wall probe (NEW, stage 8). Numbered and
+    // de-duplicated exactly like E lines (the computer sends it 3 times over UDP).
+    if (strcmp(fields[0], "Q") == 0 && n == 6) {
+        char* end;
+        uint32_t id = strtoul(fields[1], &end, 10);
+        if (*end != '\0') return false;
+        if (strlen(fields[2]) != 1 || !strchr("LFAP", fields[2][0])) return false;
+        float v[3];
+        for (int k = 0; k < 3; k++) {
+            v[k] = strtof(fields[3 + k], &end);
+            if (*end != '\0' || !isfinite(v[k]) || v[k] < 0) return false;
+        }
+        if (cs->have_probe_id && (int32_t)(id - cs->last_probe_id) <= 0) return true;
+        cs->last_probe_id = id;
+        cs->have_probe_id = true;
+        ProbeReq r = {fields[2][0], v[0], v[1], v[2]};
+        if (xQueueSend(probe_q, &r, 0) != pdTRUE) n_events_lost++;
+        return true;
     }
 
     // S: status (NEW). Answered through the log, so it reaches serial and UDP alike.
@@ -753,9 +1123,14 @@ void telemetry_task(void*) {
             k += snprintf(line + k, sizeof(line) - k, ",%.2f", (double)f.th[i]);
         }
         if (k > 0 && k < (int)sizeof(line)) {             // sensors (NEW); NAN prints as "nan"
-            snprintf(line + k, sizeof(line) - k, ",%.1f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f",
-                     (double)f.i_ma, (double)f.v_bus, (double)f.gyro[0], (double)f.gyro[1],
-                     (double)f.gyro[2], (double)f.acc[0], (double)f.acc[1], (double)f.acc[2]);
+            k += snprintf(line + k, sizeof(line) - k, ",%.1f,%.3f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f",
+                          (double)f.i_ma, (double)f.v_bus, (double)f.gyro[0], (double)f.gyro[1],
+                          (double)f.gyro[2], (double)f.acc[0], (double)f.acc[1], (double)f.acc[2]);
+        }
+        if (k > 0 && k < (int)sizeof(line)) {             // heading, labels, probe (NEW)
+            snprintf(line + k, sizeof(line) - k, ",%.2f,%.4f,%u,%u,%.1f",
+                     (double)f.imu_yaw, (double)f.gz_bias, (unsigned)f.mark, (unsigned)f.probe,
+                     (double)f.probe_ext);
         }
         udp_send(udp_tlm, "D,", line);
         n_tlm_sent++;
@@ -827,6 +1202,7 @@ void setup() {
     event_q = xQueueCreate(8, sizeof(char));
     log_q = xQueueCreate(16, LOG_LEN);
     tlm_q = xQueueCreate(TLM_QUEUE_LEN, sizeof(Frame));
+    probe_q = xQueueCreate(2, sizeof(ProbeReq));
 
     // layer 4: 1 s task watchdog (Arduino core 3.x has it running already, so reconfigure)
     esp_task_wdt_config_t wdt = {};
