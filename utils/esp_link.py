@@ -66,12 +66,15 @@ class _Link:
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
         self._send_numbered(f'E,{self._event_id},{x}')
 
-    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50):
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0):
         """Wall probe (stage 8): side 'L' = leg L2 to the left, 'F' = leg L1 forward,
         'A' / 'P' = L2 to the left with the toe 60 mm forward / backward (wall angle).
         The robot answers with a log line 'probe side=.. contact=.. ext=..'. Numbered like events."""
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
-        self._send_numbered(f'Q,{self._event_id},{side},{thresh_ma:.0f},{max_mm:.0f},{lift_mm:.0f}')
+        line = f'Q,{self._event_id},{side},{thresh_ma:.0f},{max_mm:.0f},{lift_mm:.0f}'
+        if v_fast > 20:          # X8 two-speed probe: v_fast mm/s until ext = slow_from (needs X8 firmware)
+            line += f',{v_fast:.0f},{slow_from:.0f}'
+        self._send_numbered(line)
 
     def _send_numbered(self, line):
         self.send(line)

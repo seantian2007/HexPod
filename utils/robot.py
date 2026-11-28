@@ -25,6 +25,10 @@ RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms with
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
 ODO_SCALE = 0.85           # X3: real distance / commanded distance (indoor floor, hot-glue toes)
+# X8 runs 1-2: sideways walking is lopsided, the rightward slip helps one way and fights the other.
+# real / commanded: LEFT 0.35-0.45 (3 strafes), RIGHT >= 1.1 (2 strafes, both overshot out of reach).
+STRAFE_SCALE_L = 0.4
+STRAFE_SCALE_R = 1.1
 PROBE_OFFSET = 20.0        # X5: ext = PROBE_SLOPE * gap + PROBE_OFFSET (mm), recalibrate in X5c
 PROBE_SLOPE = 0.89
 PROBE_DX = 60.0           # firmware PROBE_DX: probes A / P touch the wall 2*PROBE_DX apart along x
@@ -94,6 +98,14 @@ def can_reach(lift, last_ext):
     e_min, e_max = probe_reach(lift)
     expect = last_ext + EXT_CREEP
     return e_min + REACH_MARGIN <= last_ext and expect + 1 <= e_max   # e_max already has 5 mm IK margin
+
+
+FAST_V = 40.0             # X8: mm/s for the far part of a probe (firmware allows up to 40)
+
+
+def ext_for(gap):
+    """Side-probe ext (mm) expected for a wall gap (X5 line)."""
+    return PROBE_SLOPE * gap + PROBE_OFFSET
 
 
 def clip(v, lo, hi):
@@ -204,10 +216,35 @@ class Robot:
         f = self._frame()
         return math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * ODO_SCALE
 
-    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50):
-        """One wall probe. Returns dict(contact, ext, gap); gap = wall distance in mm, None if no wall."""
+    def strafe(self, dist, hold_heading=True):
+        """Walk dist mm sideways, + = LEFT (toward the wall), on the commanded odometry with
+        STRAFE_SCALE_L / _R (rough: check with a probe afterwards). Returns the estimate."""
+        f = self._frame()
+        x0, y0, yaw0 = f['odo_x'], f['odo_y'], self.yaw()
+        scale = STRAFE_SCALE_L if dist > 0 else STRAFE_SCALE_R
+        need = abs(dist) / scale
         self._drain()
-        self.link.probe(side, thresh_ma, max_mm, lift_mm)
+        end = time.time() + need / V_MAX * 2 + 10
+        while time.time() < end:
+            f = self._frame()
+            done = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
+            if done >= need:
+                break
+            lx = -math.copysign(clip((need - done) / 40.0, 0.3, 1.0), dist)   # stick left (lx < 0) = left
+            rx = 0.0
+            if hold_heading and not math.isnan(f['imu_yaw']):
+                rx = -clip((yaw0 - f['imu_yaw']) / 10.0, -0.3, 0.3)
+            self.sticks = (lx, 0.0, rx)
+            time.sleep(1 / RATE)
+        self.sticks = (0.0, 0.0, 0.0)
+        self._wait_stopped()
+        f = self._frame()
+        return math.copysign(math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale, dist)
+
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0):
+        """One wall probe. v_fast / slow_from (X8): go out at v_fast mm/s until ext = slow_from, then 20. Returns dict(contact, ext, gap); gap = wall distance in mm, None if no wall."""
+        self._drain()
+        self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from)
         line = self.link.wait_for('probe ', 3)   # "probe L: start" or "probe refused: ..."
         if 'refused' in line:
             raise RuntimeError(line)
@@ -218,12 +255,18 @@ class Robot:
         gap = (ext - PROBE_OFFSET) / PROBE_SLOPE if contact else None
         return dict(contact=contact, ext=ext, gap=gap, base=float(r['base']), peak=float(r['peak']), by=r['by'])
 
-    def wall_angle(self):
+    def wall_angle(self, gap_guess=None):
         """Angle to the left wall without walking: L2 probes PROBE_DX forward (A) and backward (P).
         Returns dict(deg, gap_a, gap_p) with deg > 0 = nose turned away from the wall
-        (the front probe is farther), or None if either probe found no wall."""
-        a = self.probe('A')
-        p = self.probe('P')
+        (the front probe is farther), or None if either probe found no wall.
+        gap_guess (X8): rough wall gap -> both probes go out fast until 20 mm short of it."""
+        fast = {}
+        if gap_guess is not None:
+            fast = dict(v_fast=FAST_V, slow_from=ext_for(gap_guess) - 20)
+        a = self.probe('A', **fast)
+        if a['contact'] and gap_guess is not None:
+            fast = dict(v_fast=FAST_V, slow_from=ext_for(a['gap']) - 20)
+        p = self.probe('P', **fast)
         if not (a['contact'] and p['contact']):
             return None
         deg = math.degrees(math.atan2(a['gap'] - p['gap'], 2 * PROBE_DX)) - ANGLE_ZERO

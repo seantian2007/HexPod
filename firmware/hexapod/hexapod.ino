@@ -28,7 +28,7 @@
 //        x = A stand up / reset   B stop and park   N / P next / previous gait
 //            Z zero the commanded odometry and the IMU heading (used by walk_test.py)
 //            M mark: +1 on the "mark" column of the data log (X4, gamepad Y)
-//   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>
+//   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast_mm_s>,<slow_from_mm>]
 //                            NEW (stage 8): probe for a wall while standing still. side L = leg L2
 //                            reaches out to the left, F = leg L1 reaches forward. The leg lifts by
 //                            lift_mm, then moves out slowly until the total current rises more
@@ -116,6 +116,8 @@ struct ProbeReq {
     float thresh_ma;          // contact = current this much above the free-air value; 0 = never
     float max_mm;             // how far the toe moves out at most
     float lift_mm;            // how high the toe lifts first
+    float v_fast;             // NEW (X8): mm/s while ext < slow_from (20 = always slow, the old way)
+    float slow_from;          // NEW (X8): ext (mm) where it slows to PROBE_V_OUT; 0 = slow all the way
 };
 
 // State the comm task keeps between lines (only the comm task touches it).
@@ -362,7 +364,8 @@ void relax_all() {
 // IK checked: dx +-60, lift 50, out 0..95 mm stays inside every joint range.
 const float PROBE_V_LIFT = 50.0f;      // mm/s, up and down
 const float PROBE_V_OUT = 20.0f;       // mm/s, slow: 0.4 mm per frame, so contact is caught early
-const float PROBE_V_BACK = 50.0f;      // mm/s
+const float PROBE_V_FAST_MAX = 40.0f;  // NEW (X8): fastest allowed v_fast (0.8 mm per frame)
+const float PROBE_V_BACK = 70.0f;      // mm/s (X8: 50 -> 70, nothing to feel on the way back)
 const float PROBE_DX = 60.0f;          // mm, toe shift along x for sides A (+) and P (-)
 // Wall height (X7, NEW): side L may lift up to PROBE_LIFT_MAX. Above ~55 mm the toe cannot go
 // straight up any more (femur limit 75 deg), so while it is high it must stay at least
@@ -434,6 +437,7 @@ struct Probe {
         else return false;
         req = r;
         req.max_mm = fminf(fmaxf(req.max_mm, 10.0f), 95.0f);
+        req.v_fast = fminf(fmaxf(req.v_fast, PROBE_V_OUT), PROBE_V_FAST_MAX);
         req.lift_mm = fminf(fmaxf(req.lift_mm, 10.0f), r.side == 'L' ? PROBE_LIFT_MAX : 50.0f);
         shifted = r.side == 'L' && req.lift_mm > PROBE_SHIFT_ABOVE;
         if (shifted) req.max_mm = fminf(req.max_mm, emax(req.lift_mm));
@@ -524,7 +528,10 @@ struct Probe {
                     }
                 }
             }
-            float next = ext + PROBE_V_OUT * (float)DT;
+            // two speeds (X8): fast while the wall cannot be near yet, slow where contact is expected.
+            // Contact is checked at both speeds; a hit while fast just pushes ~0.4 mm more.
+            float v = ext < req.slow_from ? req.v_fast : PROBE_V_OUT;
+            float next = ext + v * (float)DT;
             if (next > req.max_mm) {
                 contact = false;
                 why = "max_reach";
@@ -911,10 +918,10 @@ static bool push_event(char ev) {
 
 // Parses one line (see the protocol at the top). Returns false for anything malformed.
 bool handle_line(char* line, CommState* cs) {
-    char* fields[6];
+    char* fields[8];                  // X8: Q lines may have 8 fields
     int n = 0;
     char* save;
-    for (char* tok = strtok_r(line, ",", &save); tok && n < 6; tok = strtok_r(NULL, ",", &save)) {
+    for (char* tok = strtok_r(line, ",", &save); tok && n < 8; tok = strtok_r(NULL, ",", &save)) {
         fields[n++] = tok;
     }
     if (n == 0) return false;
@@ -938,22 +945,23 @@ bool handle_line(char* line, CommState* cs) {
         return push_event(x[0]);
     }
 
-    // Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>: wall probe (NEW, stage 8). Numbered and
-    // de-duplicated exactly like E lines (the computer sends it 3 times over UDP).
-    if (strcmp(fields[0], "Q") == 0 && n == 6) {
+    // Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast>,<slow_from>]: wall probe (NEW, stage 8).
+    // The two optional fields (X8) make the toe go out at v_fast mm/s until ext = slow_from.
+    // Numbered and de-duplicated exactly like E lines (the computer sends it 3 times over UDP).
+    if (strcmp(fields[0], "Q") == 0 && (n == 6 || n == 8)) {
         char* end;
         uint32_t id = strtoul(fields[1], &end, 10);
         if (*end != '\0') return false;
         if (strlen(fields[2]) != 1 || !strchr("LFAP", fields[2][0])) return false;
-        float v[3];
-        for (int k = 0; k < 3; k++) {
+        float v[5] = {0, 0, 0, PROBE_V_OUT, 0};
+        for (int k = 0; k < n - 3; k++) {
             v[k] = strtof(fields[3 + k], &end);
             if (*end != '\0' || !isfinite(v[k]) || v[k] < 0) return false;
         }
         if (cs->have_probe_id && (int32_t)(id - cs->last_probe_id) <= 0) return true;
         cs->last_probe_id = id;
         cs->have_probe_id = true;
-        ProbeReq r = {fields[2][0], v[0], v[1], v[2]};
+        ProbeReq r = {fields[2][0], v[0], v[1], v[2], v[3], v[4]};
         if (xQueueSend(probe_q, &r, 0) != pdTRUE) n_events_lost++;
         return true;
     }
