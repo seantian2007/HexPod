@@ -28,7 +28,8 @@
 //        x = A stand up / reset   B stop and park   N / P next / previous gait
 //            Z zero the commanded odometry and the IMU heading (used by walk_test.py)
 //            M mark: +1 on the "mark" column of the data log (X4, gamepad Y)
-//   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast_mm_s>,<slow_from_mm>]
+//   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast_mm_s>,<slow_from_mm>[,<reach_mm>]]
+//     side L/F/A/P, or S = sweep along the left wall to find its end (X8; reach = toe out to the left)
 //                            NEW (stage 8): probe for a wall while standing still. side L = leg L2
 //                            reaches out to the left, F = leg L1 reaches forward. The leg lifts by
 //                            lift_mm, then moves out slowly until the total current rises more
@@ -118,6 +119,7 @@ struct ProbeReq {
     float lift_mm;            // how high the toe lifts first
     float v_fast;             // NEW (X8): mm/s while ext < slow_from (20 = always slow, the old way)
     float slow_from;          // NEW (X8): ext (mm) where it slows to PROBE_V_OUT; 0 = slow all the way
+    float reach;              // NEW (X8 sweep, side S): how far L2's toe goes out (+y) before sweeping back
 };
 
 // State the comm task keeps between lines (only the comm task touches it).
@@ -362,11 +364,21 @@ void relax_all() {
 // or backward (P) while it lifts. Two probes A + P see the wall 2*PROBE_DX apart along the
 // body, so the angle to the wall comes out without walking (walking slips sideways).
 // IK checked: dx +-60, lift 50, out 0..95 mm stays inside every joint range.
+// Side S = sweep (X8, NEW): finds where a wall on the left ENDS (convex corner). L2 lifts with its
+// toe moving PROBE_SWEEP_X0 forward, goes out `reach` mm to the left (REACH, contact watched: a
+// touch here means the wall has NOT ended), then sweeps BACKWARD along -x (OUT, contact watched)
+// until it touches the wall's end face. ext = how far it swept, so the end face is at
+// x = PROBE_SWEEP_X0 - ext from the body centre. Comes back the same way (x first, then y).
+// IK checked (5 deg margin): lift 30..50, reach 0..70, x +20..-110.
 const float PROBE_V_LIFT = 50.0f;      // mm/s, up and down
 const float PROBE_V_OUT = 20.0f;       // mm/s, slow: 0.4 mm per frame, so contact is caught early
 const float PROBE_V_FAST_MAX = 40.0f;  // NEW (X8): fastest allowed v_fast (0.8 mm per frame)
 const float PROBE_V_BACK = 70.0f;      // mm/s (X8: 50 -> 70, nothing to feel on the way back)
 const float PROBE_DX = 60.0f;          // mm, toe shift along x for sides A (+) and P (-)
+const float PROBE_SWEEP_X0 = 20.0f;    // NEW (X8): side S starts the sweep this far forward (mm)
+const float PROBE_SWEEP_MAX = 130.0f;  // NEW (X8): longest sweep (to x = -110)
+const float PROBE_REACH_MAX = 70.0f;   // NEW (X8): most y out for side S
+const float PROBE_V_REACH = 40.0f;     // NEW (X8): mm/s going out sideways before the sweep
 // Wall height (X7, NEW): side L may lift up to PROBE_LIFT_MAX. Above ~55 mm the toe cannot go
 // straight up any more (femur limit 75 deg), so while it is high it must stay at least
 // probe_ext_min(z) out. Table from the IK with ~5 mm margin; the whole path is checked
@@ -411,7 +423,8 @@ const int PROBE_BASE_FRAMES = 10;      // 0.2 s (4 mm) of free-air current
 const int PROBE_CONFIRM = 2;           // frames in a row above the threshold (X5: 3 retracted too late)
 const float PROBE_HARD_MA = 1500.0f;   // stop at this rise even when thresh is 0 (servo protection)
 
-enum ProbePhase { PR_IDLE = 0, PR_LIFT = 1, PR_OUT = 2, PR_BACK = 3, PR_DOWN = 4, PR_SHIFT = 5, PR_UNSHIFT = 6 };
+enum ProbePhase { PR_IDLE = 0, PR_LIFT = 1, PR_OUT = 2, PR_BACK = 3, PR_DOWN = 4, PR_SHIFT = 5, PR_UNSHIFT = 6,
+                  PR_REACH = 7 };   // NEW (X8): side S goes out sideways before the sweep
 
 struct Probe {
     ProbePhase phase = PR_IDLE;
@@ -425,6 +438,8 @@ struct Probe {
     double base_sum = 0;
     int base_n = 0, over = 0;
     float base = 0, peak = 0, ext_hit = 0;
+    float reach = 0;           // NEW (X8, side S): toe y out now (mm)
+    float hit[3] = {NAN, NAN, NAN};   // NEW (X8): toe (body frame) where contact started
     bool contact = false;
     const char* why = "";
 
@@ -434,9 +449,12 @@ struct Probe {
         else if (r.side == 'F') { leg = 3; dir[0] = 1; dir[1] = 0; }
         else if (r.side == 'A') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = PROBE_DX; }
         else if (r.side == 'P') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = -PROBE_DX; }
+        else if (r.side == 'S') { leg = 4; dir[0] = -1; dir[1] = 0; dx0 = PROBE_SWEEP_X0; }
         else return false;
         req = r;
-        req.max_mm = fminf(fmaxf(req.max_mm, 10.0f), 95.0f);
+        req.max_mm = fminf(fmaxf(req.max_mm, 10.0f), r.side == 'S' ? PROBE_SWEEP_MAX : 95.0f);
+        req.reach = r.side == 'S' ? fminf(fmaxf(req.reach, 0.0f), PROBE_REACH_MAX) : 0.0f;
+        if (r.side == 'S') req.lift_mm = fmaxf(req.lift_mm, 30.0f);   // IK checked for 30..50 only
         req.v_fast = fminf(fmaxf(req.v_fast, PROBE_V_OUT), PROBE_V_FAST_MAX);
         req.lift_mm = fminf(fmaxf(req.lift_mm, 10.0f), r.side == 'L' ? PROBE_LIFT_MAX : 50.0f);
         shifted = r.side == 'L' && req.lift_mm > PROBE_SHIFT_ABOVE;
@@ -446,6 +464,8 @@ struct Probe {
         base_sum = 0;
         base_n = over = 0;
         base = peak = ext_hit = 0;
+        reach = 0;
+        hit[0] = hit[1] = hit[2] = NAN;
         contact = false;
         why = "";
         phase = shifted ? PR_SHIFT : PR_LIFT;
@@ -462,8 +482,35 @@ struct Probe {
     void toe(float e, float out[3]) const {
         // the x shift grows with the lift, so the toe leaves and lands on its standing spot
         out[0] = F_DEFAULT[leg][0] + dx0 * (z_up / req.lift_mm) + dir[0] * e;
-        out[1] = F_DEFAULT[leg][1] + dir[1] * e;
+        out[1] = F_DEFAULT[leg][1] + dir[1] * e + reach;
         out[2] = F_DEFAULT[leg][2] + z_up;
+    }
+
+    // Contact test for one frame of a moving phase (OUT, or REACH for side S): the first
+    // PROBE_BASE_FRAMES frames give the free-air current, then PROBE_CONFIRM frames in a row
+    // more than thresh above it = contact. True when confirmed (ext_hit / hit[] are set).
+    bool sense(float i_ma) {
+        if (!isfinite(i_ma)) return false;
+        if (base_n < PROBE_BASE_FRAMES) {
+            base_sum += i_ma;
+            base_n++;
+            base = (float)(base_sum / base_n);
+            peak = base;
+            return false;
+        }
+        if (i_ma > peak) peak = i_ma;
+        float rise = i_ma - base;
+        bool h = (req.thresh_ma > 0 && rise > req.thresh_ma) || rise > PROBE_HARD_MA;
+        if (h) {
+            if (over == 0) { ext_hit = ext; toe(ext, hit); }   // where it started: closest to the wall
+            over++;
+        } else {
+            over = 0;
+        }
+        if (over < PROBE_CONFIRM) return false;
+        contact = true;
+        why = (req.thresh_ma > 0 && rise > req.thresh_ma) ? "current" : "hard_limit";
+        return true;
     }
 
     // One frame. i_ma: last total current reading (NAN if missing). abort: stop now (button B).
@@ -471,7 +518,7 @@ struct Probe {
     bool step(float i_ma, bool abort, float feet[NUM_LEGS][3]) {
         bool done = false;
         if (abort && phase == PR_SHIFT) phase = PR_UNSHIFT;
-        if (abort && (phase == PR_LIFT || phase == PR_OUT)) {
+        if (abort && (phase == PR_LIFT || phase == PR_REACH || phase == PR_OUT)) {
             contact = false;
             why = "aborted";
             phase = PR_BACK;
@@ -498,35 +545,30 @@ struct Probe {
             z_up += PROBE_V_LIFT * (float)DT;
             if (z_up >= req.lift_mm) {
                 z_up = req.lift_mm;
-                phase = PR_OUT;
+                phase = req.side == 'S' ? PR_REACH : PR_OUT;
             }
             ext = fmaxf(ext, emin(z_up));   // high lifts: move out while going up
             break;
+        case PR_REACH:
+            // side S: out to the left before the sweep. A touch here = the wall is still there.
+            if (sense(i_ma)) {
+                why = "reach";
+                phase = PR_BACK;
+                break;
+            }
+            reach += PROBE_V_REACH * (float)DT;
+            if (reach >= req.reach) {
+                reach = req.reach;
+                base_sum = 0;          // the sweep measures its own free-air current
+                base_n = over = 0;
+                phase = PR_OUT;
+            }
+            break;
         case PR_OUT: {
             // i_ma was measured after last frame's move, i.e. with the toe at the current ext
-            if (isfinite(i_ma)) {
-                if (base_n < PROBE_BASE_FRAMES) {
-                    base_sum += i_ma;
-                    base_n++;
-                    base = (float)(base_sum / base_n);
-                    peak = base;
-                } else {
-                    if (i_ma > peak) peak = i_ma;
-                    float rise = i_ma - base;
-                    bool hit = (req.thresh_ma > 0 && rise > req.thresh_ma) || rise > PROBE_HARD_MA;
-                    if (hit) {
-                        if (over == 0) ext_hit = ext;     // where it started: closest to the wall
-                        over++;
-                    } else {
-                        over = 0;
-                    }
-                    if (over >= PROBE_CONFIRM) {
-                        contact = true;
-                        why = (req.thresh_ma > 0 && rise > req.thresh_ma) ? "current" : "hard_limit";
-                        phase = PR_BACK;
-                        break;
-                    }
-                }
+            if (sense(i_ma)) {
+                phase = PR_BACK;
+                break;
             }
             // two speeds (X8): fast while the wall cannot be near yet, slow where contact is expected.
             // Contact is checked at both speeds; a hit while fast just pushes ~0.4 mm more.
@@ -542,9 +584,13 @@ struct Probe {
             break;
         }
         case PR_BACK:
-            ext -= PROBE_V_BACK * (float)DT;
-            if (ext <= emin(z_up)) {    // 0 for lifts up to 50 mm
-                ext = emin(z_up);
+            if (ext > emin(z_up)) {
+                ext -= PROBE_V_BACK * (float)DT;
+                if (ext < emin(z_up)) ext = emin(z_up);   // 0 for lifts up to 50 mm
+            } else if (reach > 0) {     // side S: then back in from the left
+                reach -= PROBE_V_BACK * (float)DT;
+                if (reach < 0) reach = 0;
+            } else {
                 phase = PR_DOWN;
             }
             break;
@@ -752,7 +798,7 @@ void control_task(void*) {
                 } else if (!ina_ok && preq.thresh_ma > 0) {
                     log_msg("probe refused: no INA260, cannot feel contact");
                 } else if (!probe.start(preq)) {
-                    log_msg("probe refused: side must be L, F, A or P");
+                    log_msg("probe refused: side must be L, F, A, P or S");
                 } else {
                     log_msg("probe %c: start, thresh %.0f mA, max %.0f mm, lift %.0f mm", preq.side,
                             (double)probe.req.thresh_ma, (double)probe.req.max_mm, (double)probe.req.lift_mm);
@@ -789,8 +835,7 @@ void control_task(void*) {
                 bool fin = probe.step(last_i_ma, ev_b, feet);
                 probe.pose(pose);
                 if (fin) {
-                    float c3[3];
-                    probe.toe(probe.ext_hit, c3);
+                    float c3[3] = {probe.hit[0], probe.hit[1], probe.hit[2]};   // X8: toe at contact
                     if (!probe.contact) c3[0] = c3[1] = c3[2] = NAN;
                     log_msg("probe side=%c contact=%d ext=%.1f x=%.1f y=%.1f z=%.1f base=%.0f peak=%.0f by=%s",
                             probe.req.side, probe.contact ? 1 : 0,
@@ -918,10 +963,10 @@ static bool push_event(char ev) {
 
 // Parses one line (see the protocol at the top). Returns false for anything malformed.
 bool handle_line(char* line, CommState* cs) {
-    char* fields[8];                  // X8: Q lines may have 8 fields
+    char* fields[9];                  // X8: Q lines may have up to 9 fields
     int n = 0;
     char* save;
-    for (char* tok = strtok_r(line, ",", &save); tok && n < 8; tok = strtok_r(NULL, ",", &save)) {
+    for (char* tok = strtok_r(line, ",", &save); tok && n < 9; tok = strtok_r(NULL, ",", &save)) {
         fields[n++] = tok;
     }
     if (n == 0) return false;
@@ -945,15 +990,16 @@ bool handle_line(char* line, CommState* cs) {
         return push_event(x[0]);
     }
 
-    // Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast>,<slow_from>]: wall probe (NEW, stage 8).
+    // Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast>,<slow_from>[,<reach>]]: wall probe (NEW, stage 8).
+    // reach (X8): side S only, mm the toe goes out to the left before sweeping back.
     // The two optional fields (X8) make the toe go out at v_fast mm/s until ext = slow_from.
     // Numbered and de-duplicated exactly like E lines (the computer sends it 3 times over UDP).
-    if (strcmp(fields[0], "Q") == 0 && (n == 6 || n == 8)) {
+    if (strcmp(fields[0], "Q") == 0 && (n == 6 || n == 8 || n == 9)) {
         char* end;
         uint32_t id = strtoul(fields[1], &end, 10);
         if (*end != '\0') return false;
-        if (strlen(fields[2]) != 1 || !strchr("LFAP", fields[2][0])) return false;
-        float v[5] = {0, 0, 0, PROBE_V_OUT, 0};
+        if (strlen(fields[2]) != 1 || !strchr("LFAPS", fields[2][0])) return false;
+        float v[6] = {0, 0, 0, PROBE_V_OUT, 0, 50};   // reach defaults to 50 mm
         for (int k = 0; k < n - 3; k++) {
             v[k] = strtof(fields[3 + k], &end);
             if (*end != '\0' || !isfinite(v[k]) || v[k] < 0) return false;
@@ -961,7 +1007,7 @@ bool handle_line(char* line, CommState* cs) {
         if (cs->have_probe_id && (int32_t)(id - cs->last_probe_id) <= 0) return true;
         cs->last_probe_id = id;
         cs->have_probe_id = true;
-        ProbeReq r = {fields[2][0], v[0], v[1], v[2], v[3], v[4]};
+        ProbeReq r = {fields[2][0], v[0], v[1], v[2], v[3], v[4], v[5]};
         if (xQueueSend(probe_q, &r, 0) != pdTRUE) n_events_lost++;
         return true;
     }

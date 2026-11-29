@@ -66,14 +66,19 @@ class _Link:
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
         self._send_numbered(f'E,{self._event_id},{x}')
 
-    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0):
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0, reach=None):
         """Wall probe (stage 8): side 'L' = leg L2 to the left, 'F' = leg L1 forward,
-        'A' / 'P' = L2 to the left with the toe 60 mm forward / backward (wall angle).
+        'A' / 'P' = L2 to the left with the toe 60 mm forward / backward (wall angle),
+        'S' = sweep (X8): L2 out `reach` mm to the left, then back along -x to find the wall's end.
         The robot answers with a log line 'probe side=.. contact=.. ext=..'. Numbered like events."""
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
         line = f'Q,{self._event_id},{side},{thresh_ma:.0f},{max_mm:.0f},{lift_mm:.0f}'
-        if v_fast > 20:          # X8 two-speed probe: v_fast mm/s until ext = slow_from (needs X8 firmware)
-            line += f',{v_fast:.0f},{slow_from:.0f}'
+        if v_fast > 20 or reach is not None:   # X8 two-speed probe: v_fast mm/s until ext = slow_from (needs X8 firmware)
+            # the firmware drops a line with any negative field WITHOUT a reply (X8 run 6: wall
+            # gap -5 mm -> slow_from -5 -> no 'probe' line -> TimeoutError). Below 0 = slow all the way.
+            line += f',{v_fast:.0f},{max(0.0, slow_from):.0f}'
+            if reach is not None:
+                line += f',{max(0.0, reach):.0f}'
         self._send_numbered(line)
 
     def _send_numbered(self, line):

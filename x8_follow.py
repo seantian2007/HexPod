@@ -5,7 +5,10 @@ Run from code/, robot on the floor, WiFi joined, robot parallel to the wall, L2 
     python3 x8_follow.py --corners 1
 
 Each step (the robot stands still for every probe):
-  1. every --align-every steps: wall_angle (A/P) -> turn parallel; probe L -> strafe back to --gap
+  1. A/P (wall_angle) only at the start, after each corner, or when the side gaps show a trend
+     (--trend mm per mm walked, twice in a row, same sign): turn parallel, remember that yaw as
+     wall_yaw; every walk/strafe then holds wall_yaw on the gyro (2026-11-28, Sean: the IMU keeps
+     the heading, A/P every 3 steps was slow and misfired near the wall end).
   2. probe F (leg L1 forward, every step: it only sees ~60 mm ahead): wall ahead  -> CONCAVE corner:
         back up until the front wall is >= --turn-room from the body centre (the toes sweep a
         260 mm circle while turning), turn -90 on the gyro, wall_angle on the new wall,
@@ -24,7 +27,7 @@ import os
 import time
 
 from utils.esp_link import add_link_args, open_link
-from utils.robot import FAST_V, Robot, ext_for
+from utils.robot import FAST_V, SWEEP_X0, Robot, ext_for
 
 TOE_RADIUS = 260.0      # body centre -> any toe while standing (mm): the circle the toes sweep when turning
 L1_X = 225.5            # L1 toe ahead of the body centre (mm)
@@ -34,10 +37,30 @@ L1_X = 225.5            # L1 toe ahead of the body centre (mm)
 FRONT_SLOPE, FRONT_OFFSET = 1.0, 27.0
 FRONT_SAFE = 50.0
 FRONT_MAX = 80.0        # front probe reach (ext): sees a wall up to ~53 mm ahead > one step. Saves ~1 s per miss
-FRONT_V = 30.0          # mm/s all the way out (where the front wall is is never known in advance)
+FRONT_V = 40.0          # mm/s all the way out (where the front wall is is never known in advance); 30 -> 40 (firmware max)
+FRONT_LIFT = 30.0       # mm: front probes lift only this much (was 50): -0.8 s per probe
 SIDE_MARGIN = 15.0      # side probes go fast until this far short of the ext the last gap predicts
+CLOSE_GAP = 45.0        # mm: a probe that touched at <= this gap proves the body is near the wall, so a
+                        # neighbouring miss means the wall ENDED, not drift (X8 run 5: strafing in to
+                        # "confirm" a real wall end pushed the body 80 mm sideways and spoiled the corner)
 STRAFE_GAIN = 0.7       # strafe this share of the gap error per try
 STRAFE_MAX = 40.0       # mm, largest single sideways correction
+STRAFE_MIN = 20.0       # mm, smallest one: run 183719 (STRAFE_SCALE_L 0.6) sent 8-16 mm strafes 6 times and
+                        # the gap never moved (37-40 mm): too short to get through a gait cycle
+START_ASK_DEG = 4.0     # align(): a start A/P bigger than this asks you (t = turn / k = keep heading)
+DRIFT_GAIN = 0.6        # adapt walk's slip compensation by this share of the slip measured between side probes
+                        # 0.3 -> 0.6 (2026-11-28): at the X8 start the robot slides out 9-27 deg (open floor 1-3),
+                        # it must catch up within 1-2 side probes
+DRIFT_RANGE = (6.0, 30.0)   # X8 run 161113: gain 0.5 and 0..25 let it fall to 1.8 deg, then it slid right
+                            # max 20 -> 30 (2026-11-28, runs 211643/214703 needed ~25-30)
+                            # ~10 deg on the next wall (the slip is not the same on every heading)
+JUMP_GAP = 30.0        # mm: a side gap that GROWS by more than this since the last one is not trusted
+                        # (X8 run 161113: 39.6 -> 81.3 at ext 92.8 = L2's toe brushing past the wall END)
+FAR_GAP = 60.0          # mm: a side miss after a gap above this may just be drift (one strafe to check);
+                        # at or below it the wall has ENDED (X8 run 161113: strafing in 4 + 2 times after a
+                        # real wall end is what this replaces)
+SWEEP_REACH_PAST = 25.0 # sweep: L2 goes this far PAST the old wall line (last gap + this), 30..70 mm
+SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back as the last side hit allows
 
 
 def front_gap(ext):
@@ -51,11 +74,56 @@ class Follower:
         self.dist = 0.0            # real mm walked along the current wall
         self.steps, self.corners = [], []
         self.last_gap = None       # last side gap (mm): lets the next side probe go out fast
+        self.prev_gap = None       # the side gap before that (to judge a side miss)
+        self.wall_yaw = None       # imu_yaw parallel to the current wall (set by an A/P alignment)
+        self.need_align = True     # A/P at the start
+        self.trend_ref = None      # (along, gap) of the last side probe with no strafe since
+        self.trend = []            # gap change per mm walked between such probes
 
     def log(self, **kw):
         kw.update(step=self.k, yaw=round(self.bot.yaw(), 1), along=round(self.dist), t=time.strftime('%H:%M:%S'))
         self.steps.append(kw)
         print('  ' + '  '.join(f'{k}={v}' for k, v in kw.items() if k not in ('t',)))
+
+    def walk(self, dist):
+        return self.bot.walk(dist, heading=self.wall_yaw)
+
+    def strafe(self, dist):
+        self.trend_ref, self.trend = None, []   # a strafe changes the gap: start the trend again
+        return self.bot.strafe(dist, heading=self.wall_yaw)
+
+    def check_trend(self, gap):
+        """Side gap trend with the heading held: two rates in a row beyond --trend, same sign ->
+        the heading is probably off -> A/P again. (The slip left after DRIFT_DEG is ~0.06.)"""
+        if self.trend_ref is not None and self.dist - self.trend_ref[0] > 20:
+            rate = (gap - self.trend_ref[1]) / (self.dist - self.trend_ref[0])
+            # heading is held on the gyro, so a gap change while walking straight is slip: + = away
+            # from the wall (right) -> steer more left. Adapt half of it each time (2026-11-28).
+            slip = math.degrees(math.atan(rate))
+            old = self.bot.drift_deg
+            self.bot.drift_deg = min(DRIFT_RANGE[1], max(DRIFT_RANGE[0], old + DRIFT_GAIN * slip))
+            self.log(ev='drift', rate=round(rate, 3), slip=round(slip, 1),
+                     drift_deg=round(self.bot.drift_deg, 1))
+            self.trend = (self.trend + [rate])[-2:]
+            if len(self.trend) == 2 and all(abs(r) > self.a.trend for r in self.trend) \
+                    and self.trend[0] * self.trend[1] > 0:
+                self.log(ev='trend', rate=round(rate, 2))
+                self.need_align = True
+        self.trend_ref = (self.dist, gap)
+
+    def front(self):
+        """Front probe, confirmed. X8 run 5: a front probe with nothing ahead 'touched' (rise 152, 171 mA
+        on the last 2 frames, threshold 150): single-frame noise reaches ~220 mA in this run, while a
+        real front contact only rises ~170-220 mA, so a higher threshold would also lose real walls.
+        Instead a hit is accepted only if a second, all-slow probe also touches by first ext + 15 mm."""
+        f = self.bot.probe('F', max_mm=FRONT_MAX, lift_mm=FRONT_LIFT, v_fast=FRONT_V, slow_from=FRONT_MAX)
+        if not f['contact']:
+            return f
+        g = self.bot.probe('F', max_mm=min(95.0, f['ext'] + 15), lift_mm=FRONT_LIFT)
+        if g['contact']:                   # max_mm = first ext + 15: the wall is where it was
+            return g
+        self.log(ev='front_false', ext=f['ext'])
+        return dict(f, contact=False)
 
     def side(self):
         """Side probe, fast until SIDE_MARGIN short of where the last gap says the wall is."""
@@ -63,6 +131,7 @@ class Follower:
         if self.last_gap is not None:
             kw = dict(v_fast=FAST_V, slow_from=ext_for(self.last_gap) - SIDE_MARGIN)
         r = self.bot.probe('L', **kw)
+        self.prev_gap = self.last_gap
         self.last_gap = r['gap'] if r['contact'] else None
         return r
 
@@ -71,44 +140,71 @@ class Follower:
         strafe of 39 mm only closed ~12 mm). gap = the last measured gap. Returns the new gap or None."""
         # X8 run 2: full corrections overshot both ways (into the wall / out of reach), so move only
         # STRAFE_GAIN of the error, at most STRAFE_MAX mm, and treat a miss as "about 70 mm".
-        for _ in range(4):
+        for _ in range(3):
             if gap is None:
-                gap = 70.0
+                return None                # the wall is gone: never keep strafing into nothing
             err = gap - self.a.gap
             if abs(err) <= self.a.gap_tol:
                 return gap
-            move = math.copysign(min(abs(err) * STRAFE_GAIN, STRAFE_MAX), err)
-            self.bot.strafe(move)
+            if err < 0 and gap >= self.a.gap - 10:
+                return gap                 # a bit close is fine: any right move overshoots 20-45 mm
+            move = math.copysign(min(max(abs(err) * STRAFE_GAIN, STRAFE_MIN), STRAFE_MAX), err)
+            self.strafe(move)
             self.last_gap = gap - move      # where the wall should be now (for the fast probe)
             r = self.side()
             gap = r['gap'] if r['contact'] else None
             self.log(ev='gap', move=round(move), gap=round(gap, 1) if gap is not None else None)
         return gap
 
-    def side_lost(self):
-        """Probe L missed. Before calling it a convex corner, check it is not just drift: strafe
-        toward the wall --seek mm and probe again, twice (X8 run 1: the body had drifted to a
-        ~65 mm gap, a miss there was read as a wall end). True = the wall really ended."""
-        for _ in range(2):
-            self.bot.strafe(self.a.seek)
-            r = self.side()
-            if r['contact']:
-                self.log(ev='side_found', gap=round(r['gap'], 1))
-                self.keep_gap(r['gap'])
-                return False
-        self.bot.strafe(-2 * self.a.seek)          # back out to where it was before turning
-        return True
+    def wall_ended(self, last):
+        """Probe L missed; last = the gap the previous side probe gave (None if unknown).
+        At most ONE strafe, never a search: X8 run 161113 strafed left 4 + 2 times after the wall
+        had really ended. True = the wall ended (convex corner)."""
+        if last is not None and last <= FAR_GAP:
+            return True                    # the wall was right there a step ago: it ended
+        move = min(STRAFE_MAX * 1.5, (last if last is not None else FAR_GAP) - self.a.gap)
+        self.strafe(move)                  # far before the miss: maybe drift, look once closer in
+        self.last_gap = (last - move) if last is not None else None
+        r = self.side()
+        self.log(ev='side_check', move=round(move), gap=round(r['gap'], 1) if r['contact'] else None)
+        if not r['contact']:
+            return True
+        return self.keep_gap(r['gap']) is None
 
     def walk_watching(self, dist):
         """Walk dist in FRONT_SAFE pieces with a front probe before each (never blind).
         Returns (walked, front_gap or None)."""
         done = 0.0
         while done < dist - 1:
-            f = self.bot.probe('F', max_mm=FRONT_MAX, v_fast=FRONT_V, slow_from=FRONT_MAX)
+            f = self.front()
             if f['contact']:
                 return done, front_gap(f['ext'])
-            done += self.bot.walk(min(FRONT_SAFE, dist - done))
+            done += self.walk(min(FRONT_SAFE, dist - done))
         return done, None
+
+    def ap_lost(self):
+        """A/P missed during re-alignment. Like side_lost(): strafe toward the wall and try
+        the A/P alignment again, twice. Returns None if the wall came back (aligned), else the
+        extra mm to walk before the convex turn: A (60 mm ahead of L2) missing means the wall end
+        may be up to PROBE_DX ahead of L2, further than for a plain side miss (X8 run 4)."""
+        a_hit, p_hit = self.bot.last_ap
+        gap_a, gap_p = self.bot.last_ap_gaps
+        self.log(ev='ap_miss', a=int(a_hit), p=int(p_hit), gap=round(gap_p, 1) if gap_p is not None else None)
+        if p_hit and not a_hit and gap_p <= CLOSE_GAP:
+            self.prev_gap = gap_p          # for the sweep's reach
+            return 60.0                    # P (60 mm behind L2) touched close by, A did not: the wall
+                                           # ends between them -> corner right here, no strafing
+        if not a_hit and not p_hit and self.last_gap is not None and self.last_gap <= CLOSE_GAP:
+            return 0.0                     # close a moment ago, nothing now on either side: ended behind
+        for _ in range(1):                 # otherwise it may be drift: strafe in and look again (once)
+            self.strafe(self.a.seek)
+            self.last_gap = None
+            if self.align() is not None:
+                self.log(ev='ap_found')
+                return None
+        a_hit, p_hit = self.bot.last_ap
+        self.strafe(-self.a.seek)
+        return 60.0 if (p_hit and not a_hit) else 0.0
 
     def align(self):
         """Turn parallel to the left wall, then strafe to --gap. Returns the residual deg or None."""
@@ -116,8 +212,24 @@ class Follower:
         if w is None:
             return None
         turned = 0.0
+        if self.wall_yaw is None and abs(w['deg']) > START_ASK_DEG:
+            # 2026-11-28: at the X8 start A/P read -9.4 / -11.6 / -22 deg with the robot placed
+            # parallel, but ap_cal at the same spot read +0.5 / +1.8. Until that is explained,
+            # a big START reading is checked by hand (ruler) before the robot turns on it.
+            print(f"  START A/P says {w['deg']:+.1f} deg (gap A {w['gap_a']:.0f} mm front, P {w['gap_p']:.0f} mm rear;"
+                  f" + = nose away from the wall).")
+            print('  Check with a ruler. t = turn by it, k = keep the heading (robot really is parallel)')
+            ans = ''
+            while ans not in ('t', 'k'):
+                ans = input('  t / k: ').strip().lower()
+            self.log(ev='start_ap', angle=round(w['deg'], 1), gap_a=round(w['gap_a'], 1),
+                     gap_p=round(w['gap_p'], 1), choice=ans)
+            if ans == 'k':
+                w = dict(w, deg=0.0)
         if abs(w['deg']) > 2.0:
             turned = self.bot.turn(w['deg'])
+        self.wall_yaw = self.bot.yaw() + (w['deg'] - turned)   # parallel: what is left of the turn
+        self.need_align = False
         if turned == 0.0:                 # no turn: the A/P gaps already give it, skip a probe
             gap = (w['gap_a'] + w['gap_p']) / 2
         else:                             # a turn shifts the body sideways (X6/X8): measure again
@@ -125,7 +237,11 @@ class Follower:
             gap = r['gap'] if r['contact'] else None
         self.log(ev='align', angle=round(w['deg'], 1), turned=round(turned, 1),
                  gap=round(gap, 1) if gap is not None else None)
-        self.keep_gap(gap)
+        g = self.keep_gap(gap)
+        if g is not None:
+            # 2026-11-28: without this the first walks after an align never adapted drift_deg
+            # (the slip is measured from the last side probe with no strafe since)
+            self.trend_ref = (self.dist, g)
         return w['deg'] - turned
 
     def settle_on_new_wall(self, kind, turned, yaw_before):
@@ -135,6 +251,9 @@ class Follower:
             print('  no wall after the corner turn: stopping')
             return False
         extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
+        self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
+        self.need_align = False
+        self.trend_ref, self.trend = None, []
         corner = turned + w['deg']          # heading change from parallel-to-old to parallel-to-new
         self.corners.append(dict(n=len(self.corners) + 1, kind=kind, corner_deg=round(corner, 1),
                                  gyro_turn=round(turned, 1), residual=round(w['deg'], 1),
@@ -152,23 +271,76 @@ class Follower:
         front = L1_X + fgap                                  # body centre -> front wall
         back = self.a.turn_room - front
         if back > 0:
-            self.bot.walk(-back)
+            self.walk(-back)
         turned = self.bot.turn(-90)
+        self.wall_yaw = None                                 # hold whatever the turn gave until A/P
         return self.settle_on_new_wall('concave', turned, y0)
 
-    def convex(self):
+    def find_end(self):
+        """X8 sweep (Sean, 2026-11-28): L2 reaches past the old wall line and sweeps backward to
+        touch the wall's END face -> how far the body centre is already past the end. Replaces
+        the fixed --clear walk, which overshot by the 0..100 mm the body had already passed.
+        Returns past (mm), or None if the wall has not ended after all."""
+        for k in range(3):
+            gap = self.prev_gap if self.prev_gap is not None else self.a.gap
+            reach = min(70.0, max(30.0, gap + SWEEP_REACH_PAST))
+            sw = self.bot.sweep(reach)
+            self.log(ev='sweep', state=sw['state'], reach=round(reach),
+                     past=round(sw['past'], 1) if sw['past'] is not None else None)
+            if sw['state'] == 'end':
+                return max(sw['past'], -SWEEP_X0)
+            if sw['state'] == 'none':
+                # the last side probe <= 100 mm back still touched, so the end cannot be further
+                # back than that: if the sweep found nothing, under-walk rather than overshoot
+                return SWEEP_NONE_PAST
+            # 'wall': touched while going out at x = +20 -> the wall goes on at least that far
+            if k < 2:
+                walked, fg = self.walk_watching(40)
+                self.dist += walked
+                if fg is not None:
+                    return None
+        return None
+
+    def convex(self, extra=0.0):
+        """Wall ended on the left. Geometry (wall end = corner C, old wall gap g ~ 25 mm):
+          0. sweep (find_end): past = how far the body centre already is beyond C;
+          1. walk TOE_RADIUS + gap - past, so the centre is 260 + 25 mm beyond C: after the left
+             turn the end face (the new wall) is then 25 mm from L2's toe;
+          2. turn +90. Now the new wall starts AHEAD of the body: the centre was 260 + g ~ 285 mm
+             from the old wall line, which is where the new wall begins. So:
+          3. walk --enter (default 380 = 285 + PROBE_DX 60 + 35) so that L2 and the P probe are
+             both beside the new wall, front-probing as usual;
+          4. strafe left until probe L touches, then align (A/P) -> corner angle.
+        Returns False to stop, True to go on (also when the wall turned out not to end)."""
         y0 = self.bot.yaw()
-        walked, fg = self.walk_watching(self.a.clear)
-        if fg is not None:                 # a wall ahead after all: it was a concave corner
+        past = self.find_end()
+        if past is None:
+            self.log(ev='no_end')
+            print('  the wall goes on (sweep touched it): back to following')
+            self.need_align = True
+            return True
+        go = max(0.0, TOE_RADIUS + self.a.gap - past)
+        walked, fg = self.walk_watching(go)
+        self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
+        if fg is not None:
+            # X8 run 5 turned this into a concave corner (turned RIGHT): wrong. The wall on the left
+            # has ended, so something ahead is a separate obstacle: no room for the convex turn.
             self.log(ev='front_during_clear', walked=round(walked), gap=round(fg, 1))
-            return self.concave(fg)
+            print(f'  obstacle {fg:.0f} mm ahead while passing the wall end: not enough room for the convex turn, stopping')
+            return False
         turned = self.bot.turn(90)
+        self.wall_yaw = None
+        walked, fg = self.walk_watching(self.a.enter)
+        self.log(ev='enter', walked=round(walked), front=round(fg, 1) if fg is not None else None)
+        if fg is not None:
+            print('  wall ahead right after the convex turn: stopping (corridor too narrow?)')
+            return False
         moved = 0.0
         while moved < self.a.seek_max:
             r = self.side()
             if r['contact']:
                 break
-            moved += self.bot.strafe(self.a.seek)
+            moved += self.strafe(self.a.seek)
         else:
             print('  no wall found after the convex turn: stopping')
             return False
@@ -178,11 +350,17 @@ class Follower:
     def run(self):
         while self.k < self.a.max_steps and len(self.corners) < self.a.corners:
             self.k += 1
-            if (self.k - 1) % self.a.align_every == 0:
+            if self.need_align:
                 if self.align() is None:
-                    print('  A/P probe missed: lost the wall, stopping')
-                    return
-            f = self.bot.probe('F', max_mm=FRONT_MAX, v_fast=FRONT_V, slow_from=FRONT_MAX)
+                    if self.k == 1:
+                        print('  A/P found no wall at the start: place L2 ~25 mm from the wall')
+                        return
+                    extra = self.ap_lost()
+                    if extra is not None:          # the wall really ended: convex corner
+                        if not self.convex(extra):
+                            return
+                        continue
+            f = self.front()
             if f['contact']:
                 g = front_gap(f['ext'])
                 self.log(ev='front', ext=f['ext'], gap=round(g, 1))
@@ -190,19 +368,32 @@ class Follower:
                     return
                 continue
             gap = None
-            if self.k % self.a.side_every == 0:
+            far = self.last_gap is not None and self.last_gap > self.a.gap + 10
+            if self.k % self.a.side_every == 0 or far:      # every step while the gap is above 35 mm
                 s = self.side()
-                if not s['contact']:
-                    self.log(ev='side_miss')
-                    if self.side_lost():
-                        if not self.convex():
-                            return
-                        continue
+                ended = False
+                jump = (s['contact'] and self.prev_gap is not None
+                        and s['gap'] - self.prev_gap > JUMP_GAP)
+                if jump:                    # Sean 2026-11-28: a big jump outward = brushing the wall end
+                    self.log(ev='side_jump', gap=round(s['gap'], 1), prev=round(self.prev_gap, 1))
+                    self.last_gap = None
+                if not s['contact'] or jump:
+                    self.log(ev='side_miss', prev=round(self.prev_gap, 1) if self.prev_gap is not None else None)
+                    ended = self.wall_ended(self.prev_gap)
                 else:
                     gap = round(s['gap'], 1)
-                    if gap > self.a.gap + 2 * self.a.gap_tol:      # drifting out: pull back in now
-                        self.keep_gap(gap)
-            walked = self.bot.walk(self.a.step)
+                    self.check_trend(gap)           # slip since the last side probe -> adapt drift_deg
+                    if gap > self.a.gap + 15 or gap < self.a.gap - 10:     # outside 15..40 mm (was 10..45)
+                        # drifting out: pull in; too close: push out. A miss after pulling in = the wall ended
+                        g = self.keep_gap(gap)
+                        ended = g is None
+                        if g is not None:
+                            self.trend_ref = (self.dist, g)   # measure the next slip from here
+                if ended:
+                    if not self.convex():
+                        return
+                    continue
+            walked = self.walk(self.a.step)
             self.dist += walked
             self.log(ev='walk', gap=gap, walked=round(walked))
 
@@ -212,10 +403,10 @@ def main():
     ap.add_argument('--step', type=float, default=FRONT_SAFE, help=f'mm walked between front probes (<= {FRONT_SAFE:.0f})')
     ap.add_argument('--side-every', type=int, default=2, help='side probe every N steps (2 x 50 mm = a 10 cm grid)')
     ap.add_argument('--gap', type=float, default=25, help='wall gap to keep (mm, L2 toe to wall)')
-    ap.add_argument('--align-every', type=int, default=3, help='A/P alignment every N steps')
+    ap.add_argument('--trend', type=float, default=0.15, help='A/P again when the side gap changes by more than this per mm walked, twice in a row')
     ap.add_argument('--gap-tol', type=float, default=10, help='strafe back when the gap is off by more than this (mm)')
     ap.add_argument('--turn-room', type=float, default=TOE_RADIUS + 30, help='mm from body centre to the front wall before a concave turn')
-    ap.add_argument('--clear', type=float, default=300, help='mm walked past the wall end before a convex turn')
+    ap.add_argument('--enter', type=float, default=380, help='mm walked after the convex turn before looking for the new wall')
     ap.add_argument('--seek', type=float, default=40, help='mm per sideways step when looking for the wall after a convex turn')
     ap.add_argument('--seek-max', type=float, default=250, help='give up after this much sideways seeking (mm)')
     ap.add_argument('--corners', type=int, default=3, help='stop after this many corners')

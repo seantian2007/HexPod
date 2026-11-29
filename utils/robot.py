@@ -24,15 +24,29 @@ from walk_test import get_ready
 RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms without one)
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
-ODO_SCALE = 0.85           # X3: real distance / commanded distance (indoor floor, hot-glue toes)
+ODO_SCALE = 0.955          # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
+                           # 0.952, with the X8 probes in between 0.96 (was 0.85: X3, hot-glue toes)
+# x3_odo turn 2026-11-28: an in-place 90 deg turn also MOVES the body centre. mm per 90 deg, in the
+# frame BEFORE the turn (x forward, y left). Right turn: 2 trials, (-30,-55) and (-45,-45).
+TURN_SHIFT_R = (-37.5, -50.0)
+TURN_SHIFT_L = (0.0, 0.0)         # left turn: 3 trials (20,50) (-25,-40) (-30,20): no consistent shift,
+                                  # mean (-12,+10) is inside the scatter -> not compensated
+TURN_COMP_MIN = 45.0              # only turns at least this big are compensated (corners, not heading trims)
 # X8 runs 1-2: sideways walking is lopsided, the rightward slip helps one way and fights the other.
-# real / commanded: LEFT 0.35-0.45 (3 strafes), RIGHT >= 1.1 (2 strafes, both overshot out of reach).
-STRAFE_SCALE_L = 0.4
-STRAFE_SCALE_R = 1.1
+# real / commanded: LEFT 0.35-0.45. RIGHT: any short move ends up 20-45 mm (one gait cycle of
+# slip), 1-4x what was asked (X8 runs 2-4) -> small commands, and x8 only moves right when too close.
+# x3_odo 2026-11-28, rubber toes, 5 x strafe(30): LEFT 0.584/0.606/0.607, RIGHT 0.848/0.907/0.741
+# (right measured with 15 mm commands; short right moves were nonlinear before, recheck if it overshoots)
+STRAFE_SCALE_L = 0.60     # was 0.4
+STRAFE_SCALE_R = 0.83     # was 2.0
 PROBE_OFFSET = 20.0        # X5: ext = PROBE_SLOPE * gap + PROBE_OFFSET (mm), recalibrate in X5c
 PROBE_SLOPE = 0.89
 PROBE_DX = 60.0           # firmware PROBE_DX: probes A / P touch the wall 2*PROBE_DX apart along x
-ANGLE_ZERO = -0.5         # X6: wall_angle() reading with the robot truly parallel (deg), subtract it
+ANGLE_ZERO = 0.3          # wall_angle() reading with the robot truly parallel (deg), subtract it
+                          # X6: -0.5; ap_cal 2026-11-28 (apcal_213728, 3 placements x 4): +0.3, std 1.5
+ANGLE_ZERO_OLD = -0.5
+AP_CHECK_DEG = 4.0        # wall_angle(): a bigger angle is measured again before anyone turns on it
+AP_AGREE_DEG = 3.0        # two A/P readings closer than this agree (else a third, median)
 HEIGHTS = (15, 30, 45, 60, 80, 100, 120)  # X7: real toe heights above the floor tried by wall_height(), low to high
 # X7: a lifted leg sags, less the higher it goes. Real toe height -> commanded lift, from the lift
 # that just cleared a wall: 20 mm wall hit at 40, cleared at 45; 55 mm wall hit at 60, cleared at 65;
@@ -49,7 +63,12 @@ def lift_for(h):
         k += 1
     (h0, c0), (h1, c1) = pts[k - 1], pts[k]
     return c0 + (h - h0) * (c1 - c0) / (h1 - h0)
-DRIFT_DEG = 15.0          # X6: walking forward slips this many deg to the RIGHT; walk() steers left by it
+DRIFT_DEG = 12.0          # X6: walking forward slips this many deg to the RIGHT; walk() steers left by it.
+                          # 15 -> 9 (2026-11-28, X8 run 155642: with 15 it drifted LEFT ~10 mm/100 mm = 5.7 deg).
+                          # 9 -> 12 (2026-11-28, X8 run 211643 video): with 9 the motion was ~5 deg right of the
+                          # body (x3_odo open floor 1-3 deg right). Interpolating 9 -> -4, 15 -> +5.7 gives 0 at ~11.5.
+DRIFT_DEG_OLD = 9.0       # previous value, kept in case 12 overshoots (set DRIFT_DEG = DRIFT_DEG_OLD to go back).
+                          # Start value only: Robot.drift_deg holds the live one (x8_follow adapts it).
 
 
 # X7b: probe reach, a copy of the firmware tables (hexapod.ino). Lifts above 60 mm slide the
@@ -100,6 +119,10 @@ def can_reach(lift, last_ext):
     return e_min + REACH_MARGIN <= last_ext and expect + 1 <= e_max   # e_max already has 5 mm IK margin
 
 
+SWEEP_X0 = 20.0           # X8 sweep (side S) starts this far forward of L2's standing spot (= firmware)
+SWEEP_MAX = 130.0         # longest sweep: to x = -110
+SWEEP_BIAS = 9.5          # X8 sweep calibration 2026-11-28 (4 rounds, true 0/20/55/70 mm): ext - 20 read
+                          # +26/+9/+2/+10 mm too far (median 9.5): contact is felt a bit after the toe meets the end
 FAST_V = 40.0             # X8: mm/s for the far part of a probe (firmware allows up to 40)
 
 
@@ -114,6 +137,7 @@ def clip(v, lo, hi):
 
 class Robot:
     def __init__(self, link, record=True):
+        self.drift_deg = DRIFT_DEG   # live slip compensation for walk() (deg, + = steer left)
         self.link = link
         self.sticks = (0.0, 0.0, 0.0)          # lx, ly, rx as esp_teleop sends them
         self._seq = 0
@@ -172,8 +196,9 @@ class Robot:
             time.sleep(0.1)
         raise RuntimeError('IMU heading still not ready after 6 s')
 
-    def turn(self, deg, tol=2.0, _retry=True):
-        """Turn deg (CCW +) in place, stopping on the gyro heading. Returns the turn measured by the gyro."""
+    def turn(self, deg, tol=2.0, _retry=True, comp=True):
+        """Turn deg (CCW +) in place, stopping on the gyro heading. Returns the turn measured by the gyro.
+        comp: turns >= TURN_COMP_MIN then move back by the measured turn shift (undo_turn_shift)."""
         start = self.yaw()
         target = start + deg
         self._drain()
@@ -189,13 +214,48 @@ class Robot:
         self._wait_stopped()
         err = target - self.yaw()
         if _retry and abs(err) > 3.0:             # the settle step overshot: one small correction
-            self.turn(err, tol, _retry=False)
-        return self.yaw() - start
+            self.turn(err, tol, _retry=False, comp=False)
+        turned = self.yaw() - start
+        if comp and _retry and abs(turned) >= TURN_COMP_MIN:
+            self.undo_turn_shift(turned)
+        return turned
 
-    def walk(self, dist, hold_heading=True):
-        """Walk dist mm forward (real distance, ODO_SCALE applied). Returns the real distance estimate."""
+    @staticmethod
+    def turn_shift(turned):
+        """Where an in-place turn of `turned` deg (CCW +) moved the body centre: TURN_SHIFT_R/_L
+        scaled by |turned| / 90, rotated into the frame AFTER the turn (x forward, y left), mm."""
+        sx, sy = TURN_SHIFT_R if turned < 0 else TURN_SHIFT_L
+        k = abs(turned) / 90.0
+        a = math.radians(-turned)                 # old frame -> new frame
+        return (k * (sx * math.cos(a) - sy * math.sin(a)), k * (sx * math.sin(a) + sy * math.cos(a)))
+
+    def undo_turn_shift(self, turned):
+        """Feedforward compensation (like DRIFT_DEG for walk): move back by the shift the turn
+        caused, so the body centre ends where it was before the turn. Returns the shift undone."""
+        fx, fy = self.turn_shift(turned)
+        print(f'  turn {turned:+.0f} deg moved the body ~({fx:+.0f} fwd, {fy:+.0f} left) mm: moving back')
+        if abs(fx) > 10:
+            self.walk(-fx)
+        if abs(fy) > 10:
+            self.strafe(-fy)
+        return fx, fy
+
+    def _heading(self, heading):
+        """Target yaw for walk/strafe: the given absolute heading (X8: the wall direction, held
+        across calls so small errors do not pile up), or the current yaw if None. More than 3 deg
+        off -> turn there first."""
+        if heading is None:
+            return self.yaw()
+        if abs(heading - self.yaw()) > 3.0:
+            self.turn(heading - self.yaw())
+        return heading
+
+    def walk(self, dist, hold_heading=True, heading=None):
+        """Walk dist mm forward (real distance, ODO_SCALE applied). Returns the real distance estimate.
+        heading (X8): hold this absolute imu_yaw instead of the yaw at the start of this call."""
+        yaw0 = self._heading(heading)
         f = self._frame()
-        x0, y0, yaw0 = f['odo_x'], f['odo_y'], self.yaw()
+        x0, y0 = f['odo_x'], f['odo_y']
         need = abs(dist) / ODO_SCALE                # commanded mm
         self._drain()
         end = time.time() + need / V_MAX * 2 + 10
@@ -205,7 +265,9 @@ class Robot:
             if done >= need:
                 break
             ly = math.copysign(clip((need - done) / 40.0, 0.3, 1.0), dist)
-            lx = -ly * math.tan(math.radians(DRIFT_DEG))   # stick left (lx < 0) against the slip
+            # stick left (lx < 0) against the slip. The slip is to the RIGHT forward AND backward (body tilt,
+            # x3_odo 2026-11-28: walk(-50) x4 drifted 30-75 mm right with -ly*tan), so steer left both ways.
+            lx = -abs(ly) * math.tan(math.radians(self.drift_deg))
             rx = 0.0
             if hold_heading and not math.isnan(f['imu_yaw']):
                 rx = -clip((yaw0 - f['imu_yaw']) / 10.0, -0.3, 0.3)   # small turn back to yaw0
@@ -216,11 +278,13 @@ class Robot:
         f = self._frame()
         return math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * ODO_SCALE
 
-    def strafe(self, dist, hold_heading=True):
+    def strafe(self, dist, hold_heading=True, heading=None):
         """Walk dist mm sideways, + = LEFT (toward the wall), on the commanded odometry with
-        STRAFE_SCALE_L / _R (rough: check with a probe afterwards). Returns the estimate."""
+        STRAFE_SCALE_L / _R (rough: check with a probe afterwards). Returns the estimate.
+        heading: as in walk()."""
+        yaw0 = self._heading(heading)
         f = self._frame()
-        x0, y0, yaw0 = f['odo_x'], f['odo_y'], self.yaw()
+        x0, y0 = f['odo_x'], f['odo_y']
         scale = STRAFE_SCALE_L if dist > 0 else STRAFE_SCALE_R
         need = abs(dist) / scale
         self._drain()
@@ -241,10 +305,10 @@ class Robot:
         f = self._frame()
         return math.copysign(math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale, dist)
 
-    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0):
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0, reach=None):
         """One wall probe. v_fast / slow_from (X8): go out at v_fast mm/s until ext = slow_from, then 20. Returns dict(contact, ext, gap); gap = wall distance in mm, None if no wall."""
         self._drain()
-        self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from)
+        self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach)
         line = self.link.wait_for('probe ', 3)   # "probe L: start" or "probe refused: ..."
         if 'refused' in line:
             raise RuntimeError(line)
@@ -253,24 +317,65 @@ class Robot:
         contact = r['contact'] == '1'
         ext = float(r['ext'])
         gap = (ext - PROBE_OFFSET) / PROBE_SLOPE if contact else None
-        return dict(contact=contact, ext=ext, gap=gap, base=float(r['base']), peak=float(r['peak']), by=r['by'])
+        x = float(r['x']) if r.get('x', 'nan') != 'nan' else None    # toe x (body frame) at contact
+        return dict(contact=contact, ext=ext, gap=gap, x=x, base=float(r['base']), peak=float(r['peak']), by=r['by'])
+
+    def sweep(self, reach, max_mm=SWEEP_MAX, lift_mm=50):
+        """X8: find where the wall on the left ENDS. L2 goes out `reach` mm to the left (past the
+        old wall line), then sweeps backward from x = +SWEEP_X0 until it touches the wall's end face.
+        Returns dict(state, past): state 'end' -> past = mm the body centre is already past the
+        wall end (+ = the end is behind); 'wall' = touched while going out (the wall is still
+        there, no end); 'none' = swept to x = SWEEP_X0 - max_mm and touched nothing."""
+        r = self.probe('S', max_mm=max_mm, lift_mm=lift_mm, v_fast=FAST_V, slow_from=10, reach=reach)
+        if r['contact'] and r['by'] == 'reach':
+            return dict(state='wall', past=None, r=r)
+        if r['contact']:
+            return dict(state='end', past=r['ext'] - SWEEP_X0 - SWEEP_BIAS, r=r)
+        return dict(state='none', past=None, r=r)
 
     def wall_angle(self, gap_guess=None):
         """Angle to the left wall without walking: L2 probes PROBE_DX forward (A) and backward (P).
         Returns dict(deg, gap_a, gap_p) with deg > 0 = nose turned away from the wall
         (the front probe is farther), or None if either probe found no wall.
-        gap_guess (X8): rough wall gap -> both probes go out fast until 20 mm short of it."""
-        fast = {}
-        if gap_guess is not None:
-            fast = dict(v_fast=FAST_V, slow_from=ext_for(gap_guess) - 20)
-        a = self.probe('A', **fast)
-        if a['contact'] and gap_guess is not None:
-            fast = dict(v_fast=FAST_V, slow_from=ext_for(a['gap']) - 20)
-        p = self.probe('P', **fast)
-        if not (a['contact'] and p['contact']):
+        2026-11-28 (runs 183719 / 205751, robot placed parallel by hand): the fast two-speed A/P
+        gave A/P 49/32 and 14/36 mm ext -> +9.4 / -11.6 deg, and the turn made the robot crooked.
+        A contact during the fast phase or right at the fast->slow switch is a current spike, not
+        the wall. So A/P now always go out SLOWLY (gap_guess is ignored), a contact closer than
+        the toe can be (gap < -5) is probed again, and an angle over AP_CHECK_DEG is measured a
+        second time (a third if the two disagree, then the median)."""
+        def one(side):
+            r = self.probe(side)
+            if r['contact'] and r['gap'] < -5.0:          # touched "inside" the wall line: spike
+                r = self.probe(side)
+            return r
+
+        def measure():
+            a, p = one('A'), one('P')
+            self.last_ap = (a['contact'], p['contact'])   # X8: which one missed (A miss = wall ends ahead)
+            self.last_ap_gaps = (a['gap'], p['gap'])       # X8: None where it missed
+            if not (a['contact'] and p['contact']):
+                return None
+            deg = math.degrees(math.atan2(a['gap'] - p['gap'], 2 * PROBE_DX)) - ANGLE_ZERO
+            return dict(deg=deg, gap_a=a['gap'], gap_p=p['gap'])
+
+        w = measure()
+        if w is None or abs(w['deg']) <= AP_CHECK_DEG:
+            return w
+        tries = [w]
+        w2 = measure()
+        if w2 is None:
             return None
-        deg = math.degrees(math.atan2(a['gap'] - p['gap'], 2 * PROBE_DX)) - ANGLE_ZERO
-        return dict(deg=deg, gap_a=a['gap'], gap_p=p['gap'])
+        tries.append(w2)
+        if abs(w2['deg'] - w['deg']) > AP_AGREE_DEG:
+            w3 = measure()
+            if w3 is None:
+                return None
+            tries.append(w3)
+        tries.sort(key=lambda x: x['deg'])
+        m = tries[len(tries) // 2] if len(tries) == 3 else dict(
+            deg=(w['deg'] + w2['deg']) / 2, gap_a=(w['gap_a'] + w2['gap_a']) / 2, gap_p=(w['gap_p'] + w2['gap_p']) / 2)
+        print('  A/P re-measured: ' + ', '.join(f"{x['deg']:+.1f}" for x in tries) + f" deg -> {m['deg']:+.1f}")
+        return m
 
     def wall_height(self, heights=HEIGHTS):
         """Wall height class with side probes at rising real toe heights (mm above the floor;

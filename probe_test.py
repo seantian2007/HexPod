@@ -4,6 +4,8 @@ Run from code/, robot on the floor, WiFi joined:
     python3 probe_test.py --thresh 0 --n 5            # X5a: no wall, learn the free-air current
     python3 probe_test.py --n 10                      # X5b: wall at a known distance, side probe (L2)
     python3 probe_test.py --side F --n 10             # front probe (L1)
+    python3 probe_test.py --side S --reach 50 --n 10  # X8 sweep: where the left wall ENDS
+                                                      #   (type how far L2's toe is PAST the wall end)
     python3 probe_test.py --thresh 150 --max 95 --lift 50
 
 Each round: you type the true gap (mm) between the probing toe and the wall, measured
@@ -28,7 +30,8 @@ RATE = 20
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--side', choices=['L', 'F', 'A', 'P'], default='L',
+    ap.add_argument('--reach', type=float, default=50, help='side S: mm L2 goes out to the left before sweeping back (0..70)')
+    ap.add_argument('--side', choices=['L', 'F', 'A', 'P', 'S'], default='L',
                     help='L = leg L2 to the left, F = leg L1 forward, A / P = L2 left with the toe 60 mm forward / back')
     ap.add_argument('--thresh', type=float, default=150, help='mA above free air = contact; 0 = never')
     ap.add_argument('--max', type=float, default=95, help='mm the toe moves out at most (10..95)')
@@ -62,11 +65,17 @@ def main():
             if path:
                 print(f'recording -> {path}')
         for k in range(1, args.n + 1):
-            s = input(f'\n[{k}/{args.n}] true gap toe -> wall in mm (-1 = no wall, q = quit): ').strip()
+            q = ('L2 toe PAST the wall end along the body, mm (-1 = no end in reach, q = quit): '
+                 if args.side == 'S' else 'true gap toe -> wall in mm (-1 = no wall, q = quit): ')
+            s = input(f'\n[{k}/{args.n}] {q}').strip()
             if s.lower() == 'q':
                 break
             true_gap = float(s)
-            link.probe(args.side, args.thresh, args.max, args.lift)
+            if args.side == 'S':
+                link.probe('S', args.thresh, min(args.max if args.max != 95 else 130, 130), args.lift,
+                           20, 0, args.reach)
+            else:
+                link.probe(args.side, args.thresh, args.max, args.lift)
             try:
                 link.wait_for('probe ' + args.side, 3)      # "probe L: start ..." or "probe refused"
             except TimeoutError:
@@ -75,7 +84,11 @@ def main():
             line = link.wait_for('probe side=', 30)
             r = dict(kv.split('=') for kv in line.split()[1:] if '=' in kv)
             contact, ext = r['contact'] == '1', float(r['ext'])
-            if true_gap < 0:
+            if args.side == 'S':                 # ext = sweep length -> past = ext - 20 (start x = +20)
+                ext = ext - 20.0 if r['by'] != 'reach' else float('nan')
+            if args.side == 'S' and r['by'] == 'reach':
+                verdict = 'touched the wall while going OUT (no end here, or reach too far?)'
+            elif true_gap < 0:
                 verdict = 'FALSE ALARM' if contact else 'ok (no wall)'
             elif not contact:
                 verdict = 'MISSED the wall'
