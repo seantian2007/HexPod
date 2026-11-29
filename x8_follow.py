@@ -17,6 +17,17 @@ Each step (the robot stands still for every probe):
         walk --clear forward (the body passes the wall end), turn +90, strafe left in --seek
         steps until probe L touches, wall_angle, corner = turned + residual (~ +90)
   4. otherwise walk --step forward.
+
+Lateral control (--ctrl, 2026-11-29):
+  ekf (default)  one filter for the side gap AND the slip: state [gap g, slip n to steer against];
+                 every walk predicts g += D * tan(n - phi), every side probe corrects both. Each walk
+                 steers phi = n + atan(KP * (g - --gap) / --step) (PI: n is the integral part).
+                 A side gap far ABOVE the prediction (innovation > --gate sigma) = the wall ENDED;
+                 an ordinary large gap is not (X8: all 5 false wall ends were +32..44 mm with an
+                 expected gap that had already drifted out). Strafing only when g leaves 8..55 mm.
+  old            X8: walk with drift_deg (adapted by check_trend), strafe back (keep_gap) when the
+                 gap leaves 15..40 mm, a gap jump > JUMP_GAP = wall end.
+Walk distances use the floor-slope scale (utils/robot.py odo_scale()); --odo fixed = ODO_SCALE.
 Prints one line per step; corners -> logs/x8_<date>_<time>.csv (one row per corner), and
 every step -> logs/x8steps_<date>_<time>.csv.
 """
@@ -27,7 +38,7 @@ import os
 import time
 
 from utils.esp_link import add_link_args, open_link
-from utils.robot import FAST_V, SWEEP_X0, Robot, ext_for
+from utils.robot import DRIFT_DEG, FAST_V, SWEEP_X0, Robot, ext_for
 
 TOE_RADIUS = 260.0      # body centre -> any toe while standing (mm): the circle the toes sweep when turning
 L1_X = 225.5            # L1 toe ahead of the body centre (mm)
@@ -61,6 +72,80 @@ FAR_GAP = 60.0          # mm: a side miss after a gap above this may just be dri
                         # real wall end is what this replaces)
 SWEEP_REACH_PAST = 25.0 # sweep: L2 goes this far PAST the old wall line (last gap + this), 30..70 mm
 SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back as the last side hit allows
+# --ctrl ekf (2026-11-29, x9prep: replay on the 8 X8 runs + Monte Carlo, /mnt stage8/x9prep)
+EKF_R = 2.8                 # side-probe gap noise, mm (X5)
+EKF_SIG_STEP = 8.0          # random slip per ~54 mm walked, deg (X8: walls B-D 8 +- 6 deg)
+EKF_Q_N = 2.0               # how fast the needed slip compensation may change, deg per step
+EKF_N0, EKF_SIG_N0 = DRIFT_DEG, 15.0   # each NEW wall starts from this slip guess (wall A needed ~32,
+                            # B-D ~8: carrying it over corners gave false alarms in the replay)
+EKF_KP = 0.5                # share of the gap error steered out over one step
+EKF_PHI = (-10.0, 45.0)     # steering range, deg (+ = left, toward the wall)
+EKF_GATE = 2.7              # wall end: gap above the prediction by more than this many sigma.
+                            # Replay: 5 false ends <= 0.76, 2 real ends 2.96 / 3.38, others <= 1.77
+EKF_BAND = (8.0, 55.0)      # strafe (one keep_gap try) only outside this gap band, mm
+EKF_FAST_ERR = 15.0         # side probe every step while |g - --gap| is larger than this
+
+
+class GapEKF:
+    """Extended Kalman filter for wall following. State x = [g, n]:
+      g = side gap (mm, L2 toe to the wall), n = slip angle walk() must steer against to go straight
+      along the wall (deg; + = the robot slides right, away from the wall).
+    Walking D mm with steering phi (= Robot.drift_deg): g += D * tan(n - phi), n stays (random walk).
+    Measurement: a side probe gives g directly (noise EKF_R)."""
+
+    def __init__(self, g, n0=EKF_N0, sig_n0=EKF_SIG_N0):
+        self.x = [float(g), float(n0)]
+        self.P = [[EKF_R ** 2, 0.0], [0.0, sig_n0 ** 2]]
+
+    @property
+    def g(self):
+        return self.x[0]
+
+    @property
+    def n(self):
+        return self.x[1]
+
+    @property
+    def sig_g(self):
+        return math.sqrt(self.P[0][0])
+
+    @property
+    def sig_n(self):
+        return math.sqrt(self.P[1][1])
+
+    def reset_gap(self, g):
+        """After a strafe the gap is re-measured, the slip estimate stays."""
+        self.x[0] = float(g)
+        self.P = [[EKF_R ** 2, 0.0], [0.0, self.P[1][1]]]
+
+    def predict(self, D, phi):
+        if D <= 0:
+            return
+        u = math.radians(self.x[1] - phi)
+        b = D * math.radians(1.0) / math.cos(u) ** 2          # d g / d n
+        self.x[0] += D * math.tan(u)
+        (p00, p01), (p10, p11) = self.P
+        q_g = (54.0 * math.tan(math.radians(EKF_SIG_STEP))) ** 2 * D / 54.0
+        q_n = EKF_Q_N ** 2 * D / 54.0
+        # P = F P F' + Q with F = [[1, b], [0, 1]]
+        self.P = [[p00 + b * (p01 + p10) + b * b * p11 + q_g, p01 + b * p11],
+                  [p10 + b * p11, p11 + q_n]]
+
+    def innovation(self, z):
+        """(r, S): measured - predicted gap and its variance."""
+        return z - self.x[0], self.P[0][0] + EKF_R ** 2
+
+    def update(self, z):
+        r, S = self.innovation(z)
+        k0, k1 = self.P[0][0] / S, self.P[1][0] / S
+        self.x = [self.x[0] + k0 * r, self.x[1] + k1 * r]
+        (p00, p01), (p10, p11) = self.P
+        self.P = [[(1 - k0) * p00, (1 - k0) * p01], [p10 - k1 * p00, p11 - k1 * p01]]
+
+    def command(self, target, step):
+        """Steering for the next walk: slip estimate + proportional pull toward target."""
+        phi = self.x[1] + math.degrees(math.atan(EKF_KP * (self.x[0] - target) / step))
+        return min(EKF_PHI[1], max(EKF_PHI[0], phi))
 
 
 def front_gap(ext):
@@ -79,6 +164,8 @@ class Follower:
         self.need_align = True     # A/P at the start
         self.trend_ref = None      # (along, gap) of the last side probe with no strafe since
         self.trend = []            # gap change per mm walked between such probes
+        self.ekf = None            # --ctrl ekf: GapEKF of the current wall (None = no gap known yet)
+        self.new_wall = True       # the next ekf_start() is on a new wall: start n from EKF_N0
 
     def log(self, **kw):
         kw.update(step=self.k, yaw=round(self.bot.yaw(), 1), along=round(self.dist), t=time.strftime('%H:%M:%S'))
@@ -135,12 +222,35 @@ class Follower:
         self.last_gap = r['gap'] if r['contact'] else None
         return r
 
-    def keep_gap(self, gap):
+    def ekf_start(self, gap):
+        """--ctrl ekf: a freshly measured gap (after an align, a corner or a strafe). On a new wall the
+        filter starts again (slip guess EKF_N0), on the same wall only the gap is reset."""
+        if self.a.ctrl != 'ekf' or gap is None:
+            return
+        if self.ekf is None or self.new_wall:
+            self.ekf = GapEKF(gap)
+            self.new_wall = False
+        else:
+            self.ekf.reset_gap(gap)
+        self.bot.drift_deg = self.ekf.n           # walks outside the main loop steer with the estimate
+
+    def new_heading(self):
+        """--ctrl ekf, after a corner turn: the slip learned on the old wall does not carry over
+        (X8: wall A ~32 deg, B-D ~8), so the walks up to the new wall's filter steer with EKF_N0."""
+        if self.a.ctrl == 'ekf':
+            self.bot.drift_deg = EKF_N0
+
+    def keep_gap(self, gap, tries=3):
+        g = self._keep_gap(gap, tries)
+        self.ekf_start(g)
+        return g
+
+    def _keep_gap(self, gap, tries=3):
         """Closed loop: strafe toward --gap and probe again, up to 3 times (X8 run 1: one open-loop
         strafe of 39 mm only closed ~12 mm). gap = the last measured gap. Returns the new gap or None."""
         # X8 run 2: full corrections overshot both ways (into the wall / out of reach), so move only
         # STRAFE_GAIN of the error, at most STRAFE_MAX mm, and treat a miss as "about 70 mm".
-        for _ in range(3):
+        for _ in range(tries):
             if gap is None:
                 return None                # the wall is gone: never keep strafing into nothing
             err = gap - self.a.gap
@@ -254,6 +364,7 @@ class Follower:
         self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
         self.need_align = False
         self.trend_ref, self.trend = None, []
+        self.new_wall = True                # --ctrl ekf: slip starts from EKF_N0 again
         corner = turned + w['deg']          # heading change from parallel-to-old to parallel-to-new
         self.corners.append(dict(n=len(self.corners) + 1, kind=kind, corner_deg=round(corner, 1),
                                  gyro_turn=round(turned, 1), residual=round(w['deg'], 1),
@@ -274,6 +385,7 @@ class Follower:
             self.walk(-back)
         turned = self.bot.turn(-90)
         self.wall_yaw = None                                 # hold whatever the turn gave until A/P
+        self.new_heading()
         return self.settle_on_new_wall('concave', turned, y0)
 
     def find_end(self):
@@ -330,6 +442,7 @@ class Follower:
             return False
         turned = self.bot.turn(90)
         self.wall_yaw = None
+        self.new_heading()
         walked, fg = self.walk_watching(self.a.enter)
         self.log(ev='enter', walked=round(walked), front=round(fg, 1) if fg is not None else None)
         if fg is not None:
@@ -346,6 +459,51 @@ class Follower:
             return False
         self.log(ev='seek', moved=round(moved))
         return self.settle_on_new_wall('convex', turned, y0)
+
+    def ekf_step(self):
+        """--ctrl ekf, one step after the front probe: side probe (every --side-every steps, or every
+        step while the gap estimate is off), filter update / wall-end test, then walk one step with
+        the filter's steering. True = the wall ended (convex corner)."""
+        e = self.ekf
+        target = self.a.gap
+        if e is None or self.k % self.a.side_every == 0 or abs(e.g - target) > EKF_FAST_ERR:
+            if e is not None:
+                self.last_gap = e.g                # the fast part of the probe goes to the prediction
+            s = self.side()
+            if e is None:                          # gap unknown (a keep_gap lost it): start here
+                if not s['contact']:
+                    self.log(ev='side_miss', prev=None)
+                    return self.wall_ended(None)
+                self.ekf_start(s['gap'])
+                e = self.ekf
+            elif not s['contact']:
+                self.log(ev='side_miss', pred=round(e.g, 1))
+                return self.wall_ended(e.g)        # predicted <= FAR_GAP -> ended, else one strafe check
+            else:
+                z = s['gap']
+                r, S = e.innovation(z)
+                d = r / math.sqrt(S)
+                if d > self.a.gate:                # far more outward than slip can explain: the wall end
+                    self.log(ev='ekf_end', gap=round(z, 1), pred=round(e.g, 1), d=round(d, 2))
+                    self.last_gap = None
+                    return self.wall_ended(e.g)
+                e.update(z)
+                self.log(ev='ekf', gap=round(z, 1), r=round(r, 1), d=round(d, 2), g=round(e.g, 1),
+                         n=round(e.n, 1), sig_n=round(e.sig_n, 1))
+                if not EKF_BAND[0] <= z <= EKF_BAND[1]:      # far off: one strafe, then measure again
+                    if self.keep_gap(z, tries=1) is None:
+                        return True                # strafed in and the wall was gone
+                    e = self.ekf
+        phi = e.command(target, self.a.step)
+        self.bot.drift_deg = phi
+        walked = self.walk(self.a.step)
+        self.bot.drift_deg = e.n                   # other walks (corners) steer with the estimate only
+        e.predict(walked, phi)
+        self.dist += walked
+        self.log(ev='walk', walked=round(walked), phi=round(phi, 1), g=round(e.g, 1), n=round(e.n, 1),
+                 scale=round(self.bot.last_scale, 3),
+                 slope=round(self.bot.last_slope, 2) if self.bot.last_slope is not None else None)
+        return False
 
     def run(self):
         while self.k < self.a.max_steps and len(self.corners) < self.a.corners:
@@ -366,6 +524,11 @@ class Follower:
                 self.log(ev='front', ext=f['ext'], gap=round(g, 1))
                 if not self.concave(g):
                     return
+                continue
+            if self.a.ctrl == 'ekf':
+                if self.ekf_step():
+                    if not self.convex():
+                        return
                 continue
             gap = None
             far = self.last_gap is not None and self.last_gap > self.a.gap + 10
@@ -395,7 +558,8 @@ class Follower:
                     continue
             walked = self.walk(self.a.step)
             self.dist += walked
-            self.log(ev='walk', gap=gap, walked=round(walked))
+            self.log(ev='walk', gap=gap, walked=round(walked), scale=round(self.bot.last_scale, 3),
+                     slope=round(self.bot.last_slope, 2) if self.bot.last_slope is not None else None)
 
 
 def main():
@@ -411,13 +575,18 @@ def main():
     ap.add_argument('--seek-max', type=float, default=250, help='give up after this much sideways seeking (mm)')
     ap.add_argument('--corners', type=int, default=3, help='stop after this many corners')
     ap.add_argument('--max-steps', type=int, default=80)
+    ap.add_argument('--ctrl', choices=['ekf', 'old'], default='ekf',
+                    help='lateral control: ekf = merged gap + slip filter (2026-11-29), old = X8 keep_gap + check_trend')
+    ap.add_argument('--gate', type=float, default=EKF_GATE, help='ekf: wall end when the gap is this many sigma above the prediction')
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope', help='walk scale: floor slope (default) or ODO_SCALE')
     add_link_args(ap)
     a = ap.parse_args()
     if a.step > FRONT_SAFE:
         ap.error(f'--step {a.step:.0f} > {FRONT_SAFE:.0f}: the front probe only sees ~60 mm ahead')
 
     bot = Robot(open_link(a))
-    print(f'frames -> {bot.log_path}')
+    bot.odo_mode = a.odo
+    print(f'frames -> {bot.log_path}   (ctrl {a.ctrl}, odo {a.odo})')
     os.makedirs('logs', exist_ok=True)
     stamp = time.strftime('%Y%m%d_%H%M%S')
     fol = Follower(bot, a)

@@ -6,7 +6,7 @@ using the per-frame data the robot streams back (imu_yaw, commanded odometry).
     bot = Robot(link)          # 20 Hz stick sender + per-frame data log (logs/<date>_<time>.csv)
     bot.ready()                # stand up / unpark, tripod, odometry and IMU heading zeroed
     bot.turn(30)               # turn 30 deg CCW (left), closed loop on the gyro heading
-    bot.walk(200)              # walk 200 mm forward, heading held by the gyro
+    bot.walk(200)              # walk 200 mm forward, heading held by the gyro, scale from the floor slope
     r = bot.probe('L')         # r['contact'], r['ext'] (mm the toe moved), r['gap'] (wall distance, mm)
     a = bot.wall_angle()       # a['deg']: nose turned AWAY from the left wall (+), standing still
     h = bot.wall_height()      # h['cls']: wall top between h['lo'] and h['hi'] mm above the floor
@@ -14,6 +14,7 @@ using the per-frame data the robot streams back (imu_yaw, commanded odometry).
 
 Calibration constants (from the X1-X5 report, 2026-11-25) live at the top of this file.
 """
+import collections
 import math
 import queue
 import threading
@@ -26,6 +27,21 @@ V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
 ODO_SCALE = 0.955          # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
                            # 0.952, with the X8 probes in between 0.96 (was 0.85: X3, hot-glue toes)
+                           # Since 2026-11-29 only the fallback / --odo fixed value: walk() uses odo_scale().
+# 2026-11-29 (X8 logs, x9prep): the walk scale follows the floor SLOPE along the walking direction,
+# read from the standing accelerometer. Ruler tests: open floor ~0.45 deg uphill -> 0.94-0.96,
+# X8 wall B ~0.8 deg downhill -> 1.15-1.18. Fit: scale = SCALE_S0 + SCALE_K * downhill_deg.
+# Out of sample (map wall lengths, 2 runs x walls B/C/D): rms error 16% (0.955) -> 11% (this).
+ODO_MODE = 'slope'         # 'slope' = odo_scale() from the floor slope, 'fixed' = ODO_SCALE always
+SCALE_S0 = 1.03            # scale on a level floor
+SCALE_K = 0.16             # scale per deg downhill (uphill = negative deg)
+SCALE_RANGE = (0.90, 1.25) # never outside this (the fit covers -0.5 .. +0.9 deg)
+# Standing accelerometer (m/s^2, body x forward, y left, z up) on a LEVEL floor: the IMU is not level
+# in the body (uneven toes). Fitted from in-place corner turns in X8 runs 163441 / 220025:
+# (0.038, 0.515) / (-0.001, 0.504) -> ~3 deg roll, right side low. Re-measure: python3 x3_odo.py tilt
+TILT_B = (0.02, 0.51)
+TILT_N = 100               # standing frames kept for the slope (2 s at 50 Hz), cleared when the heading changes
+GRAVITY = 9.81
 # x3_odo turn 2026-11-28: an in-place 90 deg turn also MOVES the body centre. mm per 90 deg, in the
 # frame BEFORE the turn (x forward, y left). Right turn: 2 trials, (-30,-55) and (-45,-45).
 TURN_SHIFT_R = (-37.5, -50.0)
@@ -138,6 +154,12 @@ def clip(v, lo, hi):
 class Robot:
     def __init__(self, link, record=True):
         self.drift_deg = DRIFT_DEG   # live slip compensation for walk() (deg, + = steer left)
+        self.odo_mode = ODO_MODE     # 'slope' or 'fixed' (x3_odo / x8_follow --odo)
+        self.last_scale = ODO_SCALE  # scale and floor slope the last walk() used (for the logs)
+        self.last_slope = None
+        self._tilt = collections.deque(maxlen=TILT_N)   # (ax, ay) of standing frames, same heading
+        self._tilt_yaw = None        # imu_yaw when that buffer started
+        self._tilt_t = 0.0           # frame_time of the last frame looked at
         self.link = link
         self.sticks = (0.0, 0.0, 0.0)          # lx, ly, rx as esp_teleop sends them
         self._seq = 0
@@ -154,7 +176,29 @@ class Robot:
             lx, ly, rx = self.sticks
             self.link.send(f'C,{self._seq},{lx:.3f},{ly:.3f},{rx:.3f}')
             while time.perf_counter() < t0 + self._seq / RATE:
+                self._sample_tilt()
                 time.sleep(0.002)
+
+    def _sample_tilt(self):
+        """Keep the accelerometer of every frame where the robot stands still on all six legs
+        (no stick, no commanded motion, no probe). A turn of > 3 deg starts the buffer again: the slope
+        along the body x axis depends on the heading."""
+        f, t = self.link.frame, self.link.frame_time
+        if f is None or t == self._tilt_t:
+            return
+        self._tilt_t = t
+        try:
+            ax, ay, yaw = f['ax'], f['ay'], f['imu_yaw']
+            still = (self.sticks == (0.0, 0.0, 0.0) and abs(f['vx']) < 1e-3 and abs(f['vy']) < 1e-3
+                     and abs(f['w']) < 1e-3 and not f.get('probe', 0))
+        except KeyError:
+            return                                   # an older firmware without these columns
+        if not still or math.isnan(ax) or math.isnan(yaw):
+            return
+        if self._tilt_yaw is None or abs(yaw - self._tilt_yaw) > 3.0:
+            self._tilt.clear()
+            self._tilt_yaw = yaw
+        self._tilt.append((ax, ay))
 
     def _frame(self, timeout=1.0):
         """Latest frame, waiting up to timeout for a fresh one (< 0.2 s old)."""
@@ -185,6 +229,44 @@ class Robot:
         if math.isnan(y):
             raise RuntimeError('IMU heading not ready: let the robot stand still for 2 s')
         return y
+
+    # ---------- floor slope -> walk scale ----------
+    def standing_accel(self, seconds=2.0):
+        """Stand still for `seconds` and return the mean standing (ax, ay, n frames), only frames
+        from this wait."""
+        self._tilt.clear()
+        self._tilt_yaw = None
+        time.sleep(seconds)
+        pts = list(self._tilt)
+        if not pts:
+            return None
+        return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts), len(pts))
+
+    def floor_slope(self, min_n=20, wait=0.6):
+        """Floor slope along the body x axis in deg, + = downhill ahead (nose down), from the last
+        <= TILT_N standing frames on this heading (waits up to `wait` s for min_n of them).
+        None if there are not even 5 (no frames, or an old firmware)."""
+        end = time.time() + wait
+        while len(self._tilt) < min_n and time.time() < end:
+            time.sleep(0.02)
+        pts = list(self._tilt)
+        if len(pts) < 5:
+            return None
+        ax = sum(p[0] for p in pts) / len(pts)
+        return -math.degrees(math.asin(clip((ax - TILT_B[0]) / GRAVITY, -1.0, 1.0)))
+
+    def odo_scale(self, dist=1.0):
+        """Real / commanded distance for a walk of `dist` mm (sign = direction) from here.
+        Walking backward, the slope counts the other way (the downhill direction is behind)."""
+        self.last_slope = None
+        if self.odo_mode == 'fixed':
+            return ODO_SCALE
+        th = self.floor_slope()
+        if th is None:
+            return ODO_SCALE
+        self.last_slope = th
+        down = th if dist >= 0 else -th
+        return clip(SCALE_S0 + SCALE_K * down, *SCALE_RANGE)
 
     # ---------- primitives ----------
     def ready(self):
@@ -251,12 +333,15 @@ class Robot:
         return heading
 
     def walk(self, dist, hold_heading=True, heading=None):
-        """Walk dist mm forward (real distance, ODO_SCALE applied). Returns the real distance estimate.
+        """Walk dist mm forward (real distance, odo_scale() applied: the floor slope, or ODO_SCALE
+        with odo_mode 'fixed'). Returns the real distance estimate.
         heading (X8): hold this absolute imu_yaw instead of the yaw at the start of this call."""
         yaw0 = self._heading(heading)
+        scale = self.odo_scale(dist)                # measured standing, before the first step
+        self.last_scale = scale
         f = self._frame()
         x0, y0 = f['odo_x'], f['odo_y']
-        need = abs(dist) / ODO_SCALE                # commanded mm
+        need = abs(dist) / scale                    # commanded mm
         self._drain()
         end = time.time() + need / V_MAX * 2 + 10
         while time.time() < end:
@@ -276,7 +361,7 @@ class Robot:
         self.sticks = (0.0, 0.0, 0.0)
         self._wait_stopped()
         f = self._frame()
-        return math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * ODO_SCALE
+        return math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale
 
     def strafe(self, dist, hold_heading=True, heading=None):
         """Walk dist mm sideways, + = LEFT (toward the wall), on the commanded odometry with
