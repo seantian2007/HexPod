@@ -80,7 +80,8 @@ def tilt(bot, a):
     by = statistics.mean(r['ay'] for r in rows)
     for r in rows:      # the floor slope at each heading, with the new offset
         r['down_deg'] = round(-math.degrees(math.asin(clip((r['ax'] - bx) / GRAVITY, -1, 1))), 2)
-        r['left_down_deg'] = round(math.degrees(math.asin(clip((r['ay'] - by) / GRAVITY, -1, 1))), 2)
+        # ay < by = the left side is lower (the specific force points up, the body y axis tilts down)
+        r['left_down_deg'] = round(-math.degrees(math.asin(clip((r['ay'] - by) / GRAVITY, -1, 1))), 2)
     print(f'\nTILT_B = ({bx:.3f}, {by:.3f})   # now {TILT_B} -> utils/robot.py')
     print('floor slope at each heading with it (deg, + = downhill ahead / downhill to the left):')
     for r in rows:
