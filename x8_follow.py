@@ -75,7 +75,10 @@ SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back a
 # --ctrl ekf (2026-11-29, x9prep: replay on the 8 X8 runs + Monte Carlo, /mnt stage8/x9prep)
 EKF_R = 2.8                 # side-probe gap noise, mm (X5)
 EKF_SIG_STEP = 8.0          # random slip per ~54 mm walked, deg (X8: walls B-D 8 +- 6 deg)
-EKF_Q_N = 2.0               # how fast the needed slip compensation may change, deg per step
+EKF_Q_N = 3.0               # how fast the needed slip compensation may change, deg per ~54 mm walked.
+                            # 2 -> 3 (2026-11-29, run 151706): on wall B the needed slip fell 26 -> 7 deg over
+                            # 50 cm and n_hat lagged (gap 37 -> 4.5 mm). Not 4: replay of the X8 logs puts a real
+                            # wall end at d = 2.19 with 4 (2.49 with 3, 2.79 with 2) against EKF_GATE 2.7
 EKF_N0, EKF_SIG_N0 = DRIFT_DEG, 15.0   # each NEW wall starts from this slip guess (wall A needed ~32,
                             # B-D ~8: carrying it over corners gave false alarms in the replay)
 EKF_KP = 0.5                # share of the gap error steered out over one step
