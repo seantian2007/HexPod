@@ -1,0 +1,480 @@
+"""X9: follow a CLOSED wall loop once around (wall on the LEFT), notice the loop has closed,
+say room or island, and correct the map with the closure (stage 8).
+
+Run from code/, robot on the floor next to the start wall, WiFi joined:
+    python3 x9_loop.py                         # one lap, wall heights on, ekf control
+    python3 x9_loop.py --no-height             # skip the wall-height probes (~20 s per wall)
+    python3 x9_close.py logs/x9map_<stamp>.json --truth x9_course.json --png map.png   # vs the tape
+
+Wall following, probes and the lateral control are X8's (x8_follow.Follower, --ctrl ekf). New here:
+  * corners need not be 90 deg (Sean 2026-11-29: 38 / 63 / 72 / 96 deg corners). A corner turns a
+    coarse 90 deg, then settle(): A/P; if A or P misses, the angle comes from L + the probe that
+    touched (60 mm apart instead of 120) and the robot turns by it; if that misses too, turn
+    AP_STEP toward the side that touched and try again (A missing = nose away from the wall =
+    turn left). Corner angle = wall_yaw(new) - wall_yaw(old), whatever turns it took.
+  * after a convex turn: walk ENTER_BLIND, then side-probe every step until L2 touches the new wall
+    (X9 sim: slip during the clear walk put the new wall up to ~100 mm off the fixed 380 mm enter).
+  * a wall ahead while entering after a convex turn (a short wall, X9 wall D = 38 cm) is the next
+    CONCAVE corner, not a stop: settle on the short wall first, then the main loop turns.
+  * map: dead reckoning (walks / strafes along the gyro heading) and every probe contact as a wall
+    point; walls = gyro direction + points; corners = intersections of consecutive wall lines.
+    Walls are straight, so once a wall's line is known each side contact moves the pose ACROSS onto
+    it (slip never piles up); a new wall's line comes from the front / sweep contact made before
+    the turn, so the turn's sideways shift is measured (turn_shift_seen) instead of assumed.
+  * loop closure (checked at every corner): sum of turns within LOOP_TOL of +-360, the corner has the
+    same type as corner 1 and its angle within MATCH_DEG, and it lies within
+    max(CLOSE_MIN, CLOSE_FRAC * walked perimeter) of corner 1 -> settle on the next wall (= wall 1
+    again) and stop. Sum -360 (right turns) = ROOM, +360 = ISLAND.
+  * wall height once per wall (X7 Robot.wall_height) after the corner (--no-height to skip).
+Writes logs/x9map_<stamp>.json (walls, points, corners, heights, closure), logs/x9_<stamp>.csv
+(one row per corner), logs/x9steps_<stamp>.csv (every step), and prints the corrected map.
+"""
+import argparse
+import csv
+import json
+import math
+import os
+import time
+
+import x8_follow as x8
+from utils.esp_link import add_link_args, open_link
+from utils.robot import PROBE_DX, Robot
+import x9_close
+
+SIDE_Y = 260.4          # mm: a side gap g means the wall is SIDE_Y + g left of the body centre (X5 line:
+                        # ext = 0.89 g + 20 from L2's standing toe at y = 237.9)
+L1_Y = 130.2            # mm: L1's toe (the front probe) is this far left of the centre
+AP_STEP = 25.0          # deg: extra turn when A/P and the L fallback both miss
+AP_TRIES = 4
+LP_DX = PROBE_DX        # L (x = 0) and A or P (x = +-60) are this far apart
+LOOP_TOL = 45.0         # deg: |sum of turns| within 360 +- this counts as one full turn
+ENTER_BLIND = 230.0     # mm walked after a convex turn before side-probing for the new wall (it starts ~285 ahead)
+SHIFT_MAX = 60.0        # mm: a turn shift across the new wall larger than this = wrong contact, ignored
+MATCH_DEG = 20.0        # deg: the closing corner's angle must match corner 1's within this
+CLOSE_MIN, CLOSE_FRAC = 400.0, 0.15   # mm: the closing corner must be this near corner 1 (dead reckoning)
+
+
+class LoopFollower(x8.Follower):
+    def __init__(self, bot, a):
+        super().__init__(bot, a)
+        self.pose = [0.0, 0.0]           # dead-reckoned body centre, mm, gyro frame
+        self.walls = []                  # dict(yaw, pts, height, ...) of every wall followed
+        self.pending = []                # contacts that belong to the NEXT wall (front / sweep)
+        self.closed = False
+        self.kind = None
+        self._mark = None
+        orig = bot.wall_angle
+
+        def wall_angle(*args, **kw):             # every A/P that worked -> two wall points
+            w = orig(*args, **kw)
+            if w is not None and self.walls:
+                self.ap_points(w)
+            return w
+        bot.wall_angle = wall_angle
+
+    # ---------- dead reckoning + wall points ----------
+    def _heading(self):
+        return self.wall_yaw if self.wall_yaw is not None else self.bot.yaw()
+
+    def _body_to_world(self, bx, by, yaw=None):
+        yaw = self.bot.yaw() if yaw is None else yaw
+        c, s = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+        return (self.pose[0] + c * bx - s * by, self.pose[1] + s * bx + c * by)
+
+    def walk(self, dist):
+        h = self._heading()
+        d = super().walk(dist)
+        d = math.copysign(abs(d), dist)
+        self.pose[0] += d * math.cos(math.radians(h))
+        self.pose[1] += d * math.sin(math.radians(h))
+        return abs(d)
+
+    def strafe(self, dist):
+        h = self._heading()
+        d = super().strafe(dist)
+        self.pose[0] -= d * math.sin(math.radians(h))
+        self.pose[1] += d * math.cos(math.radians(h))
+        return d
+
+    @staticmethod
+    def _normal(w):
+        return -math.sin(math.radians(w['yaw'])), math.cos(math.radians(w['yaw']))
+
+    def _point(self, bx, gap, kind, wall=None):
+        """A contact `gap` mm out from body x = bx -> wall point. On a wall whose line is known
+        (yaw + offset), the walls are straight: the contact says where the BODY is across the wall,
+        so the dead-reckoned pose is moved across onto it (lateral drift / slip never piles up)."""
+        w = wall if wall is not None else self.cur
+        p = self._body_to_world(bx, SIDE_Y + gap)
+        if self._mark is None and w.get('off') is not None:
+            nx, ny = self._normal(w)
+            e = nx * p[0] + ny * p[1] - w['off']
+            self.pose[0] -= e * nx
+            self.pose[1] -= e * ny
+            p = (p[0] - e * nx, p[1] - e * ny)
+        w['pts'].append((round(p[0], 1), round(p[1], 1), kind))
+
+    def set_line(self, w, src):
+        """Fix wall w's line offset from the points src (its direction is w['yaw'])."""
+        nx, ny = self._normal(w)
+        w['off'] = sum(nx * x + ny * y for x, y, *_ in src) / len(src)
+
+    @property
+    def cur(self):
+        return self.walls[-1]
+
+    def new_wall_record(self):
+        self.walls.append(dict(n=len(self.walls), yaw=None, pts=self.pending, height=None,
+                               pose_start=[round(v) for v in self.pose]))
+        self.pending = []
+
+    def side(self):
+        r = super().side()
+        if r['contact'] and self.walls:
+            self._point(0.0, r['gap'], 'L')
+        return r
+
+    def front(self):
+        f = super().front()
+        if f['contact']:
+            g = x8.front_gap(f['ext'])
+            p = self._body_to_world(x8.L1_X + g, L1_Y)
+            self.pending.append((round(p[0], 1), round(p[1], 1), 'F'))
+        return f
+
+    def ap_points(self, w):
+        self._point(PROBE_DX, w['gap_a'], 'A')
+        self._point(-PROBE_DX, w['gap_p'], 'P')
+
+    # ---------- alignment / corners ----------
+    def align(self):
+        """Start (and any re-alignment): X8's align, plus the A/P points."""
+        res = super().align()
+        if res is not None and self.walls and self.cur['yaw'] is None:
+            self.cur['yaw'] = self.wall_yaw
+            if self.cur['pts']:
+                self.set_line(self.cur, self.cur['pts'])
+        return res
+
+    def wall_angle_any(self):
+        """Angle to the new wall after a coarse turn, for any corner angle. Returns dict(deg, gap)
+        (deg > 0 = nose away from the wall) or None. Turns AP_STEP and retries on a double miss."""
+        for k in range(AP_TRIES):
+            w = self.bot.wall_angle(None)
+            if w is not None:
+                self.log(ev='settle_ap', angle=round(w['deg'], 1), gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
+                return dict(deg=w['deg'], gap=(w['gap_a'] + w['gap_p']) / 2)
+            a_hit, p_hit = self.bot.last_ap
+            gap_a, gap_p = self.bot.last_ap_gaps
+            lp = self.bot.probe('L')
+            if lp['contact']:
+                self._point(0.0, lp['gap'], 'L')
+            self.log(ev='settle_miss', a=int(a_hit), p=int(p_hit),
+                     l=round(lp['gap'], 1) if lp['contact'] else None)
+            if lp['contact'] and (a_hit or p_hit):
+                # L (x = 0) and the probe that touched: 60 mm baseline
+                if a_hit:
+                    self._point(PROBE_DX, gap_a, 'A')
+                    deg = math.degrees(math.atan2(gap_a - lp['gap'], LP_DX))
+                else:
+                    self._point(-PROBE_DX, gap_p, 'P')
+                    deg = math.degrees(math.atan2(lp['gap'] - gap_p, LP_DX))
+                self.log(ev='settle_lp', angle=round(deg, 1))
+                if abs(deg) <= 12.0:
+                    # small angle: the miss was the wall END (a short wall), the angle is good
+                    return dict(deg=deg, gap=lp['gap'])
+                self.bot.turn(deg)               # big: turn by it and measure A/P again
+                continue
+            if a_hit and not p_hit:
+                self.bot.turn(-AP_STEP)          # rear far: nose toward the wall -> turn right
+            elif p_hit and not a_hit:
+                self.bot.turn(AP_STEP)           # front far: nose away -> turn left
+            else:
+                self.strafe(self.a.seek)         # nothing anywhere: closer to the wall
+        return None
+
+    def settle(self, kind, yaw_old):
+        """After a coarse corner turn: find the new wall's direction, start its record, check the loop."""
+        w = self.wall_angle_any()
+        if w is None:
+            print('  no wall after the corner turn: stopping')
+            return False
+        extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
+        self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
+        self.need_align = False
+        self.trend_ref, self.trend = None, []
+        self.new_wall = True
+        corner = x9_close.wrap(self.wall_yaw - yaw_old)
+        prev = self.cur
+        prev['length_odo'] = round(self.dist)
+        moved = self._take_settle_points()
+        self.new_wall_record()
+        self.cur['yaw'] = self.wall_yaw
+        # the new wall's line: from the front / sweep contact made BEFORE the turn if there is one
+        # (the turn's own shift is then measured, not assumed), else from the A/P after it
+        before = list(self.cur['pts'])
+        self.set_line(self.cur, before or moved)
+        if before and moved:
+            nx, ny = self._normal(self.cur)
+            e = sum(nx * x + ny * y for x, y, *_ in moved) / len(moved) - self.cur['off']
+            if abs(e) > SHIFT_MAX:               # the front / sweep point was not on this wall
+                self.log(ev='turn_shift_ignored', across=round(e, 1))
+                self.set_line(self.cur, moved)
+                e = 0.0
+            self.pose[0] -= e * nx
+            self.pose[1] -= e * ny
+            moved = [(round(x - e * nx, 1), round(y - e * ny, 1), k) for x, y, k in moved]
+            self.log(ev='turn_shift_seen', across=round(e, 1))
+        self.cur['pts'] += moved
+        self.dist = 0.0
+        cs = x9_close.corners(self.walls) if all(len(w_['pts']) for w_ in self.walls) else []
+        pos = cs[-1] if cs else None
+        self.corners.append(dict(n=len(self.corners) + 1, kind=kind, corner_deg=round(corner, 1),
+                                 x=round(pos[0]) if pos else None, y=round(pos[1]) if pos else None,
+                                 t=time.strftime('%H:%M:%S')))
+        total = sum(c['corner_deg'] for c in self.corners)
+        print(f'  ==> {kind.upper()} corner {len(self.corners)}: {corner:+.1f} deg, sum {total:+.1f}'
+              + (f', at ({pos[0]/10:.0f}, {pos[1]/10:.0f}) cm' if pos else ''))
+        r = self.side()
+        self.keep_gap(r['gap'] if r['contact'] else w['gap'])
+        if self.loop_closed():
+            return True
+        if self.a.height:
+            self.measure_height()
+        return True
+
+    def _take_settle_points(self):
+        """Points logged since the coarse turn started belong to the new wall."""
+        mark = getattr(self, '_mark', None)
+        if mark is None:
+            return []
+        pts = self.cur['pts'][mark:]
+        del self.cur['pts'][mark:]
+        self._mark = None
+        return pts
+
+    def mark(self):
+        self._mark = len(self.cur['pts'])
+
+    def loop_closed(self):
+        if len(self.corners) < 3:
+            return False
+        c1, cn = self.corners[0], self.corners[-1]
+        total = sum(c['corner_deg'] for c in self.corners[1:])   # turns AFTER corner 1 up to here
+        per = sum(math.dist(*pair) for pair in zip(
+            [(c['x'], c['y']) for c in self.corners[:-1]], [(c['x'], c['y']) for c in self.corners[1:]])
+            if None not in pair[0] and None not in pair[1])
+        near = None
+        if c1['x'] is not None and cn['x'] is not None:
+            near = math.dist((c1['x'], c1['y']), (cn['x'], cn['y']))
+        ok_turn = abs(abs(total) - 360.0) <= LOOP_TOL
+        ok_type = cn['kind'] == c1['kind'] and abs(cn['corner_deg'] - c1['corner_deg']) <= MATCH_DEG
+        ok_pos = near is not None and near <= max(CLOSE_MIN, CLOSE_FRAC * per)
+        if ok_turn or (near is not None and near < CLOSE_MIN):
+            self.log(ev='loop_check', total=round(total, 1), near=round(near) if near is not None else None,
+                     per=round(per), ok_turn=int(ok_turn), ok_type=int(ok_type), ok_pos=int(ok_pos))
+        if ok_turn and ok_type and ok_pos:
+            self.closed = True
+            self.kind = 'ROOM' if total < 0 else 'ISLAND'
+            print(f'  ==> LOOP CLOSED at corner {len(self.corners)}: turns {total:+.1f} deg -> {self.kind}, '
+                  f'{near / 10:.0f} cm from corner 1 (perimeter {per / 10:.0f} cm)')
+            return True
+        return False
+
+    def measure_height(self):
+        h = self.bot.wall_height()
+        self.cur['height'] = dict(lo=h['lo'], hi=h['hi'], limit=h['limit'])
+        txt = (f"{h['lo']}..{h['hi']} mm" if h['hi'] is not None else
+               f"> {h['lo']} mm" + (f" (could not try {h['limit']})" if h['limit'] else ''))
+        self.log(ev='height', lo=h['lo'], hi=h['hi'], limit=h['limit'])
+        print(f'  wall {self.cur["n"]} height: {txt}')
+        self.last_gap = None                    # the high probes slide the body: measure again
+        r = self.side()
+        self.keep_gap(r['gap'] if r['contact'] else None)
+
+    def concave(self, fgap):
+        yaw_old = self.wall_yaw
+        front = x8.L1_X + fgap
+        back = self.a.turn_room - front
+        if back > 0:
+            self.walk(-back)
+        self.mark()
+        self.bot.turn(-90)
+        self.wall_yaw = None
+        self.new_heading()
+        return self.settle('concave', yaw_old)
+
+    def convex(self, extra=0.0):
+        yaw_old = self.wall_yaw
+        past = self.find_end()
+        if past is None:
+            self.log(ev='no_end')
+            self.need_align = True
+            return True
+        # the wall END point: the sweep touched the end face `past` mm behind L2, ~gap beyond the line
+        g = self.prev_gap if self.prev_gap is not None else self.a.gap
+        p = self._body_to_world(-past, SIDE_Y + g)
+        self.pending.append((round(p[0], 1), round(p[1], 1), 'S'))
+        go = max(0.0, x8.TOE_RADIUS + self.a.gap - past)
+        walked, fg = self.walk_watching(go)
+        self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
+        if fg is not None:
+            self.log(ev='front_during_clear', walked=round(walked), gap=round(fg, 1))
+            print(f'  obstacle {fg:.0f} mm ahead while passing the wall end: no room for the convex turn, stopping')
+            return False
+        self.mark()
+        self.bot.turn(90)
+        self.wall_yaw = None
+        self.new_heading()
+        # Enter: the new wall starts ~285 mm ahead (if the clear walk went as planned). X9 sim: slip
+        # during the clear walk left the robot up to ~100 mm short or long of that, and the fixed
+        # 380 mm walk + sideways seek then missed the wall or found the wrong one. So walk
+        # ENTER_BLIND watching ahead, then side-probe every step until L2 touches the new wall,
+        # then walk on PROBE_DX + 35 so P is beside it too.
+        n_pend = len(self.pending)
+        walked, fg = self.walk_watching(ENTER_BLIND)
+        touched = False
+        while fg is None and walked < self.a.enter_max:
+            r = self.bot.probe('L')
+            if r['contact']:
+                touched = True
+                w2, fg = self.walk_watching(PROBE_DX + 35)
+                walked += w2
+                break
+            w2, fg = self.walk_watching(self.a.step)
+            walked += w2
+        ahead = self.pending[n_pend:]            # a wall ahead now is the wall AFTER the new one
+        del self.pending[n_pend:]
+        self.log(ev='enter', walked=round(walked), touched=int(touched), front=round(fg, 1) if fg is not None else None)
+        if fg is not None:
+            # X9 wall D (38 cm): the next wall is already ahead. Settle on this short wall first;
+            # the main loop's front probe then makes the concave turn.
+            print(f'  wall {fg:.0f} mm ahead while entering: short wall, settling on it first')
+        moved = 0.0
+        while moved < self.a.seek_max:
+            r = self.bot.probe('L')
+            if r['contact']:
+                break
+            moved += self.strafe(self.a.seek)
+        else:
+            print('  no wall found after the convex turn: stopping')
+            return False
+        self.log(ev='seek', moved=round(moved))
+        ok = self.settle('convex', yaw_old)
+        self.pending += ahead
+        return ok
+
+    def run(self):
+        self.new_wall_record()
+        while self.k < self.a.max_steps and len(self.corners) < self.a.corners and not self.closed:
+            self.k += 1
+            if self.need_align:
+                if self.align() is None:
+                    if self.k == 1:
+                        print('  A/P found no wall at the start: place L2 ~25 mm from the wall')
+                        return
+                    extra = self.ap_lost()
+                    if extra is not None:
+                        if not self.convex(extra):
+                            return
+                        continue
+                elif self.k == 1:
+                    if self.a.height:
+                        self.measure_height()
+            f = self.front()
+            if f['contact']:
+                g = x8.front_gap(f['ext'])
+                self.log(ev='front', ext=f['ext'], gap=round(g, 1))
+                if not self.concave(g):
+                    return
+                continue
+            if self.ekf_step():
+                if not self.convex():
+                    return
+        if not self.closed:
+            print(f'  stopped without closing the loop ({len(self.corners)} corners)')
+
+    def map_json(self):
+        walls = [dict(n=w['n'], yaw=round(w['yaw'], 2) if w['yaw'] is not None else None, pts=w['pts'],
+                      height=w['height'], length_odo=w.get('length_odo'), pose_start=w['pose_start'])
+                 for w in self.walls]
+        return dict(closed=self.closed, kind=self.kind, corners=self.corners, walls=walls)
+
+
+def report(m):
+    walls = [w for w in m['walls'] if w['yaw'] is not None and w['pts']]
+    if not m['closed'] or len(walls) < 4:
+        return
+    L, t, th1, c0 = x9_close.lap_polygon(walls)
+    res = x9_close.close_loop(L, t, th1)
+    r0 = res['r0']
+    print(f'\nmap ({len(L)} walls, {m["kind"]}): closure residual {r0[0]:+.1f} deg, '
+          f'{math.hypot(r0[1], r0[2]) / 10:.1f} cm before correction')
+    print(f"{'wall':>5} {'raw cm':>7} {'corr cm':>8} {'turn':>7} {'corr':>7}  height")
+    for i in range(len(L)):
+        h = walls[i + 1]['height']
+        hs = '' if h is None else (f"{h['lo']}-{h['hi']} mm" if h['hi'] is not None else f">{h['lo']} mm")
+        print(f'{i + 1:>5} {L[i] / 10:7.1f} {res["L"][i] / 10:8.1f} {t[i]:+7.1f} {res["a"][i]:+7.1f}  {hs}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--step', type=float, default=x8.FRONT_SAFE)
+    ap.add_argument('--side-every', type=int, default=2)
+    ap.add_argument('--gap', type=float, default=25)
+    ap.add_argument('--trend', type=float, default=0.15)
+    ap.add_argument('--gap-tol', type=float, default=10)
+    ap.add_argument('--turn-room', type=float, default=x8.TOE_RADIUS + 30)
+    ap.add_argument('--enter-max', type=float, default=600, help='mm: give up side-probing for the new wall after a convex turn')
+    ap.add_argument('--seek', type=float, default=40)
+    ap.add_argument('--seek-max', type=float, default=250)
+    ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
+    ap.add_argument('--max-steps', type=int, default=400)
+    ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
+    ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    add_link_args(ap)
+    a = ap.parse_args()
+    a.ctrl = 'ekf'
+
+    bot = Robot(open_link(a))
+    bot.odo_mode = a.odo
+    print(f'frames -> {bot.log_path}')
+    os.makedirs('logs', exist_ok=True)
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+    fol = LoopFollower(bot, a)
+    try:
+        bot.ready()
+        input('robot next to the start wall on its LEFT, L2 toe ~25 mm away. Enter to start: ')
+        fol.run()
+    except (TimeoutError, RuntimeError) as e:
+        print(f'\n{e}')
+    except KeyboardInterrupt:
+        print()
+    finally:
+        m = fol.map_json()
+        with open(os.path.join('logs', f'x9map_{stamp}.json'), 'w') as fh:
+            json.dump(m, fh, indent=1)
+        print(f'map -> logs/x9map_{stamp}.json')
+        for name, rows in ((f'x9_{stamp}.csv', fol.corners), (f'x9steps_{stamp}.csv', fol.steps)):
+            if rows:
+                keys = []
+                for r in rows:
+                    keys += [k for k in r if k not in keys]
+                with open(os.path.join('logs', name), 'w', newline='') as fh:
+                    w = csv.DictWriter(fh, fieldnames=keys)
+                    w.writeheader()
+                    w.writerows(rows)
+                print(f'{len(rows)} rows -> logs/{name}')
+        try:
+            report(m)
+        except Exception as e:                  # the map is saved either way
+            print(f'map report failed: {e}')
+        try:
+            bot.close()
+        except SystemExit:
+            pass
+
+
+if __name__ == '__main__':
+    main()

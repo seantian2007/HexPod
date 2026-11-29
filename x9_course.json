@@ -1,0 +1,6 @@
+{"names": ["A","B","C","D","E","F","G","H","I"],
+ "walls": [88,116,71,38,38,56,83,33,51],
+ "turns": [90,90,-90,90,38,63,96,-90,72],
+ "heights_cm": [null,null,null,null,null,null,8,null,null],
+ "start": {"from_wall_cm": 28, "to_next_wall_cm": 54, "nose_toward_wall_deg": 13},
+ "note": "Sean 2026-11-29, tape. turns + = right (concave), at the end of each wall (A->B ... I->A)."}
