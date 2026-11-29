@@ -1,182 +1,182 @@
-# X1–X5 本体感知基础测量：陀螺航向、指令里程、行走撞墙、静止侧探
+# X1–X5 Proprioceptive baseline: gyro heading, commanded odometry, wall hits while walking, standing side probe
 
-2026-11-25 · Macaroon 六足（ESP32，18 个 PWM 舵机，无关节反馈）· 原始数据见文末「数据与代码」
+2026-11-25 · Macaroon hexapod (ESP32, 18 PWM servos, no joint feedback) · raw data listed under "Data and code" at the end
 
-## 目的与核心结论
+## Purpose and core conclusions
 
-**目的。** 研究问题是「六足机器人不用视觉，只靠本体感知在封闭空间里沿墙建图并找到出口」。X1–X5 先回答一个前提问题：这台机器人现有的三类信号，即**总线电流**、**IMU** 和**指令里程**（按步态模型积分的位移），能可靠测出哪些量，精度是多少。后续 X6–X10 的所有沿墙、建图算法都建立在这里选定的测量方法上。
+**Purpose.** The research question is whether a hexapod can map the walls of an enclosed space and find the exit without vision, using proprioception only. X1–X5 answer a prerequisite question first: which quantities can the robot's three existing signals, the **total current**, the **IMU** and the **commanded odometry** (displacement integrated from the gait model), measure reliably, and how accurately? All of the wall-following and mapping algorithms in X6–X10 build on the measurement methods chosen here.
 
-**核心结论。**
+**Core conclusions.**
 
-1. **航向用陀螺积分，并且每次静止时都要重估零偏。** 静止零偏为 0.698 °/s（σ = 0.089 °/s），5 min 内爬升了 0.011 °/s。同样 5 min：不扣零偏累计 226°；只用开机时测的零偏还剩 3.5°；用当段均值（即频繁重估能达到的最好情况）最大误差 0.65°。原地转 4 圈，陀螺误差为 +0.3% / +0.2%（每圈 ≤ 1.2°）。
-2. **步态模型给出的指令航向不能用。** 实际转角只有指令的 0.79（顺时针）/ 0.81（逆时针）。转弯必须用陀螺闭环。
-3. **直走距离 = 0.845 × 指令里程**（热熔胶脚尖，室内硬地，n = 11）。这个比值和距离无关：30 / 50 / 100 cm 分别为 0.837 / 0.863 / 0.843，σ = 0.015。所以误差是比例型的，乘一个系数就能校正。但系数取决于脚尖材料和地面：PLA 脚尖在大理石上只有 0.79。
-4. **行走中被动检测撞墙不可靠。** 判据「同一半周期内电流峰值 > 1.8 A 且 gz 标准差 > 6 °/s」在 11 次撞墙中只检出 6 次；在 120 个空走半周期里误报 0 次。也就是说它特异但不灵敏。
-5. **静止侧探（probe L）可靠而且精确。** 有墙时 29/30 次判定碰墙，唯一的漏判是腿伸到了 80 mm 上限；空载 5 次 0 误报。墙距和腿伸出量线性相关：ext = 0.891·gap + 20.5 mm，残差 σ = 2.8 mm（最大 5.7 mm）。空载时电流升幅 ≤ 108 mA，碰墙时 ≥ 160 mA，所以阈值取 150 mA。
+1. **Heading comes from integrating the gyro, and the bias must be re-estimated every time the robot stands still.** The standing bias is 0.698 °/s (σ = 0.089 °/s) and rose by 0.011 °/s within 5 min. Over the same 5 min, the heading error was 226° without bias removal, 3.5° with only the bias measured at power-up, and at most 0.65° with the bias averaged over the segment itself (the best that frequent re-estimation can achieve). Over 4 in-place turns the gyro error was +0.3% / +0.2% (≤ 1.2° per turn).
+2. **The commanded heading from the gait model is unusable.** The actual turn is only 0.79 (clockwise) / 0.81 (counter-clockwise) of the command. Turns must be closed on the gyro.
+3. **Straight-walk distance = 0.845 × commanded odometry** (hot-glue toes, hard indoor floor, n = 11). The ratio does not depend on distance: 0.837 / 0.863 / 0.843 at 30 / 50 / 100 cm, σ = 0.015. The error is therefore proportional and can be corrected by a single factor. The factor depends on the toe material and the floor, however: PLA toes on marble give only 0.79.
+4. **Passive wall-hit detection while walking is unreliable.** The rule "peak current > 1.8 A and gz standard deviation > 6 °/s within the same half-cycle" detected only 6 of 11 wall hits, with 0 false alarms in 120 free-walking half-cycles. It is specific but not sensitive.
+5. **The standing side probe (probe L) is reliable and accurate.** With a wall present it reported contact 29/30 times; the only miss occurred when the leg reached its 80 mm limit. There were 0 false alarms in 5 free-air trials. The leg extension is linear in the wall distance: ext = 0.891·gap + 20.5 mm, residual σ = 2.8 mm (max 5.7 mm). The current rise is ≤ 108 mA in free air and ≥ 160 mA on contact, so the threshold is set to 150 mA.
 
-![表 1](figures/x15_table1_summary.png)
+![Table 1](figures/x15_table1_summary.png)
 
-*表 1. X1–X5 结果汇总。「Target」是实验前定的指标。*
+*Table 1. Summary of X1–X5. "Target" is the specification set before the experiments.*
 
 ---
 
-## 1 平台与通用方法
+## 1 Platform and common methods
 
-| 项目 | 设定 |
+| Item | Setting |
 |---|---|
-| 机器人 | Macaroon 六足。coxa 位于半径 98.4 mm 的正六边形顶点（方位 30°, 90°, …, 330°），腿沿径向。连杆 coxa / femur / tibia = 62 / 76 / 132 mm。站姿关节角 (0°, 30°, 105°)，站立时脚尖离机身中心 260.4 mm。 |
-| 步态 | tripod，周期 2.5 s（半周期 1.25 s），最高 57 mm/s。 |
-| 脚尖 / 地面 | PLA 脚尖外覆热熔胶；室内硬地。 |
-| 传感器 | INA260：18 个舵机的总电流和母线电压。LSM6DSOX（机身中心）：三轴角速度和加速度。没有关节位置反馈，也没有足底力传感器。 |
-| 记录 | ESP32 控制循环 50 Hz。每帧记录：指令速度、指令里程（odo_x / odo_y / odo_yaw）、18 个关节指令角、电流、电压、IMU、操作员标记（mark）、探墙状态。数据经 WiFi（UDP）传回电脑。本报告用到的 7 个帧日志帧号全部连续（Δt = 20 ms，无丢帧）。 |
-| 真值 | 卷尺测距离；地面胶带对齐转圈起止；用垫块定墙距（0 / 17 / 40 / 60 mm）；手柄按键标记撞墙时刻（写入 mark 列）。 |
+| Robot | Macaroon hexapod. The coxa joints sit at the vertices of a regular hexagon of radius 98.4 mm (bearings 30°, 90°, …, 330°), legs pointing radially. Links coxa / femur / tibia = 62 / 76 / 132 mm. Standing joint angles (0°, 30°, 105°); standing toes are 260.4 mm from the body centre. |
+| Gait | Tripod, period 2.5 s (half-cycle 1.25 s), up to 57 mm/s. |
+| Toes / floor | PLA toes coated with hot glue; hard indoor floor. |
+| Sensors | INA260: total current and bus voltage of all 18 servos. LSM6DSOX (body centre): 3-axis angular rate and acceleration. No joint position feedback and no foot force sensors. |
+| Logging | ESP32 control loop at 50 Hz. Each frame logs the commanded velocity, commanded odometry (odo_x / odo_y / odo_yaw), the 18 commanded joint angles, current, voltage, IMU, operator marks (mark) and probe state. Data return to the PC over WiFi (UDP). The frame numbers in all 7 frame logs used in this report are continuous (Δt = 20 ms, no dropped frames). |
+| Ground truth | Tape measure for distances; floor tape to align the start and end of the turns; spacer blocks to set wall distances (0 / 17 / 40 / 60 mm); a gamepad button marks the moment of a wall hit (written to the mark column). |
 
-**侧探原语**（X5 定义，后续 X6–X8 都在用）。探墙时其余五条腿保持站立，只有探测腿动作：
+**Side-probe primitive** (defined in X5 and used throughout X6–X8). While probing, the other five legs stay in stance and only the probing leg moves:
 
-1. 探测腿先抬起 50 mm（50 mm/s）。
-2. 再沿探测方向以 20 mm/s（每帧 0.4 mm）外伸。
-3. 外伸开始后前 10 帧的平均总电流作为空载基线。
-4. 电流连续 2 帧超过「基线 + 阈值」即判为碰墙。伸到 max（95 mm）仍未触发，则判为没有墙。
-5. 收回，落脚。
+1. The probing leg lifts 50 mm (50 mm/s).
+2. It then extends in the probing direction at 20 mm/s (0.4 mm per frame).
+3. The mean total current over the first 10 frames of the extension is the free-air baseline.
+4. Two consecutive frames above "baseline + threshold" count as contact. If the leg reaches max (95 mm) without a trigger, the result is "no wall".
+5. Retract and set the foot down.
 
-另有两道保护：电流升幅达到 1.5 A 时无条件停止；探墙只在步态停止时允许。
+Two further safeguards: the probe stops unconditionally at a current rise of 1.5 A, and probing is only allowed while the gait is stopped.
 
-探墙结果用外伸量 ext（mm）表示。墙距 gap 定义为「站立时脚尖到墙面的横向距离」。probe L 用左中腿 L2，向机身左侧（+y）外伸。
+A probe result is expressed as the extension ext (mm). The wall distance gap is defined as the lateral distance from the standing toe to the wall surface. Probe L uses the left middle leg L2 and extends toward the left side of the body (+y).
 
 ---
 
-## 2 X1 静止陀螺零偏
+## 2 X1 Standing gyro bias
 
-**方法。** 机器人站立不动 5.4 min（16 170 帧），积分 gz，比较三种零偏处理：不扣零偏；只扣前 10 s 的均值（模拟开机标定一次）；扣整段均值（模拟频繁重估）。
+**Method.** The robot stood still for 5.4 min (16 170 frames). gz was integrated with three bias treatments: no bias removal; subtracting the mean of the first 10 s only (simulating one calibration at power-up); and subtracting the mean of the whole segment (simulating frequent re-estimation).
 
-![图 1](figures/x15_fig1_gyro.png)
+![Figure 1](figures/x15_fig1_gyro.png)
 
-*图 1. (a) 不扣零偏时，航向以 0.70 °/s 线性增长，5.4 min 累计 226°。(b) 扣零偏后的航向误差。橙线只用前 10 s 的零偏，误差随零偏爬升一路增大到 3.5°；蓝线用整段均值，误差最大 0.65°。灰带为 ±2° 指标。(c) X2：原地转 4 圈后的总航向。陀螺积分与真值 1440° 相差 +0.3% / +0.2%；步态模型的指令航向多算了 27% / 24%。*
+*Figure 1. (a) Without bias removal the heading grows linearly at 0.70 °/s, reaching 226° after 5.4 min. (b) Heading error after bias removal. The orange line uses only the bias of the first 10 s; its error grows with the rising bias to 3.5°. The blue line uses the mean of the whole segment; its error stays below 0.65°. The grey band is the ±2° target. (c) X2: total heading after 4 in-place turns. The integrated gyro differs from the true 1440° by +0.3% / +0.2%; the commanded heading of the gait model overstates it by 27% / 24%.*
 
-**结果。**
+**Results.**
 
-- 零偏 0.698 °/s，白噪声 σ = 0.089 °/s。
-- 按分钟统计，零偏从 0.692 爬到 0.703 °/s，而且是单调上升的。所以开机测一次零偏不够用，5 min 后就会超出 2° 指标。
-- 蓝线代表「每次停下都重估」的理想情况。白噪声本身 5 min 只造成约 0.23° 的随机游走（0.089 °/s × √(0.02 s × 323 s)），剩下的部分来自零偏的慢漂。
+- Bias 0.698 °/s, white noise σ = 0.089 °/s.
+- Per-minute averages show the bias rising monotonically from 0.692 to 0.703 °/s. A single bias measurement at power-up is therefore not enough; after 5 min the error exceeds the 2° target.
+- The blue line represents the ideal case of re-estimating at every stop. White noise alone produces a random walk of only about 0.23° over 5 min (0.089 °/s × √(0.02 s × 323 s)); the rest comes from the slow bias drift.
 
-**采用的方法**（已写入固件）。imu_yaw = ∫(gz − b) dt。机器人每次进入静止状态（RUN、步态停止、不在探墙）0.5 s 后，开始用这段静止期的 gz 均值更新 b。至少要有 1 s 的样本，并且这段 gz 的 σ < 0.3 °/s 才采用，这样可以排除有人搬动机器人或墙的时段。
+**Adopted method** (implemented in the firmware). imu_yaw = ∫(gz − b) dt. Whenever the robot enters a standing state (RUN, gait stopped, not probing), b is updated with the mean gz of that standing period starting 0.5 s in. An update requires at least 1 s of samples with gz σ < 0.3 °/s, which excludes periods when someone moves the robot or the wall.
 
-## 3 X2 原地转圈
+## 3 X2 In-place turns
 
-**方法。** 原地连续转 4 圈，顺时针（CW）、逆时针（CCW）各一次，用地面胶带对齐起止，真值 1440°。零偏取转圈前静止段的均值。比较陀螺积分和指令航向 odo_yaw。
+**Method.** Four consecutive in-place turns, once clockwise (CW) and once counter-clockwise (CCW), with start and end aligned to floor tape; ground truth 1440°. The bias is the mean of the standing segment before the turns. The integrated gyro is compared with the commanded heading odo_yaw.
 
-**结果**（图 1c）。
+**Results** (Figure 1c).
 
-- 陀螺：CW 1444.8°、CCW 1442.4°，误差 +0.3% / +0.2%（每圈 +1.2° / +0.6°），远好于 5°/圈的指标。
-- 指令航向：CW 1833.8°、CCW 1779.9°，实际 / 指令 = 0.79 / 0.81。
-- 指令航向系统性偏大约 25%：机器人实际只转出指令的约 80%。11-14 用 PLA 脚尖测得的结果是少转 21%，与这次一致，所以和脚尖材料、地面都无关。可能的原因是支撑腿之间的运动学冲突（多腿同时着地时互相拉扯），或者 coxa 舵机的空程，目前没有区分。
+- Gyro: CW 1444.8°, CCW 1442.4°, error +0.3% / +0.2% (+1.2° / +0.6° per turn), far better than the 5° per turn target.
+- Commanded heading: CW 1833.8°, CCW 1779.9°; actual / commanded = 0.79 / 0.81.
+- The commanded heading is systematically about 25% too high: the robot turns only about 80% of the command. A test on 11-14 with PLA toes found a 21% shortfall, consistent with this one, so the effect does not depend on the toe material or the floor. Possible causes are kinematic conflict between the stance legs (several legs on the ground pulling against each other) or backlash in the coxa servos; the two have not been separated.
 
-## 4 X3 直走里程
+## 4 X3 Straight-walk odometry
 
-**方法。** 指令直走 30 / 50 / 100 cm，每档重复 3–4 次（共 11 次）。walk 按指令里程停止，用卷尺量机身实际位移。
+**Method.** Commanded straight walks of 30 / 50 / 100 cm, each repeated 3–4 times (11 trials in total). walk stops on the commanded odometry; the actual body displacement is measured with a tape measure.
 
-![图 2](figures/x15_fig2_odometry.png)
+![Figure 2](figures/x15_fig2_odometry.png)
 
-*图 2. (a) 实测距离对指令距离，过原点最小二乘斜率为 0.845。(b) 每次试验的比值，横线为组均值。灰点为 11-14 用 PLA 脚尖、指令 29.64 cm 的对照数据。*
+*Figure 2. (a) Measured distance against commanded distance; the least-squares slope through the origin is 0.845. (b) Ratio per trial; horizontal lines are group means. Grey points are a reference from 11-14 with PLA toes and a 29.64 cm command.*
 
-**结果。**
+**Results.**
 
-- 实测 = 0.845 × 指令（n = 11），单次比值在 0.82–0.87 之间，σ = 0.015。
-- 比值不随距离变化（30 / 50 / 100 cm 为 0.837 / 0.863 / 0.843），所以损失来自每一步都少走一点（支撑相打滑），而不是起步、停步时的固定损失。乘系数后误差 < 3%，满足 ≤ 10% 的指标。
-- 同一档内的重复性很好，最大差 1.5 cm。
-- 系数依赖接触条件：热熔胶在硬地上为 0.85，PLA 在地毯上为 0.86，PLA 在大理石上为 0.79。换脚尖或换地面就要重新标定。X8 在橡胶脚尖下重标，结果见 [X8 报告](X8_L_wall_following.md)。
+- Measured = 0.845 × commanded (n = 11); single-trial ratios range from 0.82 to 0.87, σ = 0.015.
+- The ratio does not change with distance (0.837 / 0.863 / 0.843 at 30 / 50 / 100 cm), so the loss comes from each step falling a little short (slip during stance), not from a fixed loss at start or stop. After applying the factor the error is < 3%, within the ≤ 10% target.
+- Repeatability within a distance is good, with a maximum spread of 1.5 cm.
+- The factor depends on the contact conditions: 0.85 for hot glue on the hard floor, 0.86 for PLA on carpet and 0.79 for PLA on marble. A new toe or floor requires a new calibration. X8 recalibrates it with rubber toes; see the [X8 report](X8_L_wall_following.md).
 
-## 5 X4 行走中撞墙检测
+## 5 X4 Wall-hit detection while walking
 
-**方法。**
+**Method.**
 
-- 机器人以 40–57 mm/s 正面走向墙，共 2 个 session、11 次撞墙。
-- session 1 共 6 次撞墙，操作员按键标记接触的开始和结束。
-- session 2 共 5 次撞墙，撞得较轻，每次只顶住约一个半周期就退开，按键只标了接触开始。
-- 两个 session 之间穿插正常的前进、后退和横移，作为空走对照。
-- 分析单位是半周期，即一组三脚着地的支撑相（1.25 s）。只分析平均指令速度 > 40 mm/s 的半周期。
-- 每个半周期取两个特征：总电流峰值，以及 gz 的标准差。
-- 判据为两者同时超过阈值：峰值 > 1.8 A 且 gz σ > 6 °/s。
-- 一次撞墙中，只要任何一个与接触区间重叠的半周期被判中，就算这次撞墙检出。
+- The robot walked head-on into a wall at 40–57 mm/s: 2 sessions, 11 wall hits.
+- Session 1 had 6 hits; the operator pressed a button at the start and end of each contact.
+- Session 2 had 5 lighter hits; each time the robot pushed for only about one half-cycle and then backed off, and only the start of contact was marked.
+- Normal forward, backward and sideways walking between the sessions serves as the free-walking control.
+- The unit of analysis is the half-cycle, i.e. the stance phase of one tripod (1.25 s). Only half-cycles with a mean commanded speed > 40 mm/s are analysed.
+- Two features per half-cycle: the peak total current and the standard deviation of gz.
+- The rule fires when both exceed their thresholds: peak > 1.8 A and gz σ > 6 °/s.
+- A wall hit counts as detected if any half-cycle overlapping its contact interval fires.
 
-![图 3](figures/x15_fig3_collision_timeseries.png)
+![Figure 3](figures/x15_fig3_collision_timeseries.png)
 
-*图 3. 总电流（每 0.2 s 取最大值）。(a) session 1：蓝底为按键标记的接触区间。53.5–54.7 s 那次结束键按早了，蓝底延长到下一个半周期结束（56.1 s）。(b) session 2：竖线为接触开始。橙点为被判为撞墙的半周期。*
+*Figure 3. Total current (maximum per 0.2 s). (a) Session 1: blue shading marks the contact intervals from the button. For the hit at 53.5–54.7 s the end button was pressed too early, so the shading is extended to the end of the next half-cycle (56.1 s). (b) Session 2: vertical lines mark the start of contact. Orange dots are half-cycles classified as wall hits.*
 
-![图 4](figures/x15_fig4_collision_features.png)
+![Figure 4](figures/x15_fig4_collision_features.png)
 
-*图 4. 每个半周期的两个特征。灰点为空走（n = 120），橙点为与接触区间重叠的半周期（n = 22）。右上角为判据区域。*
+*Figure 4. The two features of every half-cycle. Grey: free walking (n = 120); orange: half-cycles overlapping a contact interval (n = 22). The rule region is the upper right.*
 
-**结果。**
+**Results.**
 
-- session 1 检出 5/6，session 2 检出 1/5，合计 6/11。空走 0/120 误报。
-- 最高的电流尖峰出现在撞上墙的那个半周期（最高 2.44 A）。之后继续顶着墙时，电流并不比空走高，因为脚在地面上打滑，不再对墙施力。
-- 空走半周期的峰值也能到 2.14 A（多出现在横移和变速时），所以单看电流分不开；gz 抖动是把它们分开的主要特征。
-- session 2 的轻撞，峰值只有 1.70–1.95 A，gz σ 为 4.6–6.3 °/s，完全落在空走的分布里。这说明判据是在 session 1 上调出来的，对撞击强度没有泛化能力。
+- Session 1: 5/6 detected; session 2: 1/5; 6/11 in total. Free walking: 0/120 false alarms.
+- The highest current spike occurs in the half-cycle in which the robot meets the wall (up to 2.44 A). While it keeps pushing afterwards, the current is no higher than in free walking, because the feet slip on the floor and no longer push on the wall.
+- Free-walking half-cycles also reach peaks of 2.14 A (mostly while strafing or changing speed), so current alone cannot separate the classes; gz jitter is the main separating feature.
+- The light hits of session 2 peak at only 1.70–1.95 A with gz σ of 4.6–6.3 °/s, entirely inside the free-walking distribution. The rule was tuned on session 1 and does not generalise across impact strengths.
 
-**用途上的结论。** 被动撞墙检测只用作「找墙」阶段的触发，漏判也没有关系，因为机器人会继续顶着墙，下一个半周期还有机会。沿墙阶段的前方墙由主动前探（probe F，见 X8）发现。
+**Practical conclusion.** Passive wall-hit detection is used only as a trigger in the "find a wall" phase, where a miss does no harm: the robot keeps pushing and the next half-cycle gives another chance. During wall following, walls ahead are found by the active front probe (probe F, see X8).
 
-## 6 X5 静止侧探
+## 6 X5 Standing side probe
 
-**方法**（腿 L2，probe L，抬腿 50 mm，图 5a）。
+**Method** (leg L2, probe L, 50 mm lift; Figure 5a).
 
-| 子实验 | 墙距真值 | 阈值 / 确认帧 / 外伸上限 | 次数 |
+| Sub-experiment | True wall distance | Threshold / confirm frames / max extension | Trials |
 |---|---|---|---|
-| X5a 空载 | 无墙 | 0（不判停，测完整空载曲线）/ — / 80 mm | 5 |
-| X5b | 0 / 17 / 40 / 60 mm | 300 mA / 3 帧 / 80 mm | 各 5 |
-| X5b′ | 0 / 40 mm | 150 mA / 2 帧 / 95 mm | 各 5 |
+| X5a free air | no wall | 0 (never stops, records the full free-air curve) / — / 80 mm | 5 |
+| X5b | 0 / 17 / 40 / 60 mm | 300 mA / 3 frames / 80 mm | 5 each |
+| X5b′ | 0 / 40 mm | 150 mA / 2 frames / 95 mm | 5 each |
 
-![图 5](figures/x15_fig5_probe.png)
+![Figure 5](figures/x15_fig5_probe.png)
 
-*图 5. (a) probe L 的几何（俯视，x 向前）：L2 脚尖从站立位置（离中心 260.4 mm）向左外伸，碰到墙时的外伸量为 ext。(b) 碰墙时的 ext 对墙距真值。蓝线为 300 mA 数据的线性拟合，红叉为唯一一次漏判（伸到 80 mm 上限）。为便于看清，两组数据在横向错开了 ±1.2 mm。(c) 电流升幅（峰值 − 基线）。空载时腿完全伸出也只升 79–108 mA；碰墙时升幅为 313–430 mA（300 mA 设置）和 160–247 mA（150 mA 设置）。*
+*Figure 5. (a) Geometry of probe L (top view, x forward): the L2 toe extends to the left from its standing position (260.4 mm from the centre); the extension at contact is ext. (b) ext at contact against the true wall distance. The blue line is the linear fit to the 300 mA data; the red cross is the only miss (the leg reached the 80 mm limit). The two data sets are offset horizontally by ±1.2 mm for visibility. (c) Current rise (peak − baseline). In free air the rise is only 79–108 mA even at full extension; on contact it is 313–430 mA (300 mA setting) and 160–247 mA (150 mA setting).*
 
-**结果。**
+**Results.**
 
-- **检出。** 有墙时 29/30 次判定碰墙。唯一的漏判发生在 60 mm 墙距、80 mm 外伸上限时：碰墙需要伸到约 75 mm，只剩 5 mm 余量。空载 5 次 0 误报。
-- **距离。** 用 300 mA 的 19 个碰墙点拟合，得到 ext = 0.891·gap + 20.5 mm，残差 σ = 2.8 mm，最大 5.7 mm。反过来就是 gap = (ext − 20) / 0.89。
-- **150 mA 阈值。**
-  - 更早停下：0 mm 墙距时提前 3.6 mm，40 mm 墙距时提前 2.5 mm。
-  - 重复性更好：同一墙距内 ext 极差 ≤ 2.0 mm（300 mA 时 ≤ 5.6 mm）。
-  - 推墙力约减半（升幅 160–247 mA 对 313–430 mA）。
-  - 用上面的公式换算，偏差为 −0.9 mm 和 −2.1 mm。
-  - 空载升幅最大 108 mA，碰墙升幅最小 160 mA，150 mA 阈值两边都有余量。
-- **代价。** 每次探测耗时 3.3–7.6 s，期间机身航向变化 ≤ 0.9°，指令里程不变。
+- **Detection.** With a wall present, 29/30 trials reported contact. The only miss occurred at a 60 mm wall distance with the 80 mm extension limit: contact needed about 75 mm of extension, leaving only 5 mm of margin. 0 false alarms in 5 free-air trials.
+- **Distance.** A fit to the 19 contacts at 300 mA gives ext = 0.891·gap + 20.5 mm, residual σ = 2.8 mm, max 5.7 mm. Inverted: gap = (ext − 20) / 0.89.
+- **150 mA threshold.**
+  - Stops earlier: 3.6 mm earlier at a 0 mm wall distance, 2.5 mm earlier at 40 mm.
+  - Better repeatability: the ext range within one wall distance is ≤ 2.0 mm (≤ 5.6 mm at 300 mA).
+  - Pushes on the wall with roughly half the force (rise 160–247 mA vs 313–430 mA).
+  - With the formula above, the bias is −0.9 mm and −2.1 mm.
+  - The largest free-air rise is 108 mA and the smallest contact rise is 160 mA, so a 150 mA threshold has margin on both sides.
+- **Cost.** Each probe takes 3.3–7.6 s; the body heading changes by ≤ 0.9° and the commanded odometry does not change.
 
-**采用的方法。** 阈值 150 mA、确认 2 帧、外伸上限 95 mm。gap = (ext − 20) / 0.89。
+**Adopted method.** Threshold 150 mA, 2 confirm frames, maximum extension 95 mm. gap = (ext − 20) / 0.89.
 
 ---
 
-## 7 讨论
+## 7 Discussion
 
-### 7.1 仍存在的问题
+### 7.1 Open problems
 
-1. **行走撞墙检测不灵敏（6/11）。** 电流里最强的成分是步态本身（支撑相切换、横移），撞击只在第一个半周期叠加一个和它同量级的尖峰。可能的改进有两个方向：一是用同一步态相位的历史电流做基线（残差法）；二是检测「指令在走、机身加速度却为零」。两者都还没有试。
-2. **里程系数不是常数。** X3 只标定了热熔胶脚尖、硬地、直走这一种情况。沿墙时机器人还会斜走、横移和频繁起停；换成橡胶脚尖以后，系数也变了（见 X8）。
-3. **指令转角少 20% 的原因未查明。** 用陀螺闭环可以绕开这个问题，但同样的机理可能也让直走时出现横向打滑（X6 发现了约 17° 的横漂）。
-4. **侧探只在 gap ≲ 60 mm 时可靠。** 腿伸出超过约 75 mm 时接近伸直，墙的反力几乎顺着腿的方向，舵机负载增加很少（X6 中 ext ≈ 95 mm 时升幅只有 130 mA）。
-5. **样本量小，条件单一。** X1 只有 1 次，X2 每个方向 1 次，X3 共 11 次，X4 共 11 次撞墙。地面只有一种，脚尖只有一种。
+1. **Wall-hit detection while walking is insensitive (6/11).** The strongest component of the current is the gait itself (stance switching, strafing); an impact only adds a spike of the same order in the first half-cycle. Two possible improvements are a baseline built from the history of current at the same gait phase (a residual method), and detecting "walking commanded but zero body acceleration". Neither has been tried.
+2. **The odometry factor is not a constant.** X3 calibrated only one condition: hot-glue toes, hard floor, straight walking. During wall following the robot also walks diagonally, strafes and starts and stops often, and the factor changed after switching to rubber toes (see X8).
+3. **The cause of the 20% turn shortfall is unknown.** Closing turns on the gyro sidesteps the problem, but the same mechanism may also cause the lateral slip seen in straight walking (X6 found a sideways drift of about 17°).
+4. **The side probe is reliable only for gap ≲ 60 mm.** Beyond about 75 mm of extension the leg is nearly straight, the wall's reaction force points almost along the leg, and the servo load barely increases (in X6 the rise was only 130 mA at ext ≈ 95 mm).
+5. **Small samples under a single condition.** X1 has 1 run, X2 one run per direction, X3 11 trials and X4 11 wall hits, all on one floor with one kind of toe.
 
-### 7.2 误差来源
+### 7.2 Error sources
 
-| 量 | 主要误差来源 | 量级 |
+| Quantity | Main error sources | Magnitude |
 |---|---|---|
-| 陀螺航向 | 零偏随温度慢漂；白噪声随机游走；标度误差 | 0.011 °/s 每 5 min；0.23° / 5 min；≤ 0.3% |
-| 指令里程 | 支撑相脚底打滑；脚尖柔性；舵机空程（PWM 舵机无反馈，指令角 ≠ 实际角） | 系统性 −15%，单次 ±2% |
-| 侧探 ext | 碰墙到电流上升之间的结构形变（舵机、腿、脚尖）；基线噪声；判定延迟（2 帧 × 0.4 mm） | 拟合截距 20.5 mm（含脚尖半宽和抬腿后脚尖姿态变化），残差 σ 2.8 mm |
-| 撞墙检测 | 步态固有的电流尖峰（1.8–2.1 A）和撞击尖峰重叠 | 轻撞完全淹没 |
+| Gyro heading | Slow temperature drift of the bias; white-noise random walk; scale error | 0.011 °/s per 5 min; 0.23° / 5 min; ≤ 0.3% |
+| Commanded odometry | Foot slip during stance; toe compliance; servo backlash (PWM servos have no feedback, commanded angle ≠ actual angle) | Systematic −15%, ±2% per trial |
+| Side probe ext | Structural deflection (servos, leg, toe) between touching the wall and the current rising; baseline noise; detection delay (2 frames × 0.4 mm) | Fit intercept 20.5 mm (includes the toe half-width and the change in toe pose after lifting), residual σ 2.8 mm |
+| Wall-hit detection | Current spikes inherent to the gait (1.8–2.1 A) overlap with impact spikes | Light hits are completely masked |
 
 ---
 
-## 数据与代码
+## Data and code
 
-| 实验 | 帧日志（`code/logs/`） | 结果文件 |
+| Experiment | Frame log (`code/logs/`) | Result file |
 |---|---|---|
 | X1 | `20261125_145940.csv` | — |
 | X2 CW / CCW | `20261125_150704.csv` / `20261125_150930.csv` | — |
-| X3 | 卷尺手记（数据见图 2） | — |
+| X3 | Hand-recorded tape measurements (data in Figure 2) | — |
 | X4 session 1 / 2 | `20261125_154551.csv` / `20261125_161828.csv` | — |
-| X5a / X5b / X5b′ | `20261125_155659.csv`、`20261125_161539.csv` | `probe_20261125_155101.csv` / `probe_20261125_155659.csv` / `probe_20261125_161538.csv` |
+| X5a / X5b / X5b′ | `20261125_155659.csv`, `20261125_161539.csv` | `probe_20261125_155101.csv` / `probe_20261125_155659.csv` / `probe_20261125_161538.csv` |
 
-- 固件：`firmware/hexapod/hexapod.ino`。陀螺零偏重估见 "IMU heading" 一节；探墙为 `Q` 命令。
-- 探墙测试：`probe_test.py`。
-- 分析脚本：图表由报告生成脚本重算，不依赖旧报告。
+- Firmware: `firmware/hexapod/hexapod.ino`. Gyro bias re-estimation is in the "IMU heading" section; probing is the `Q` command.
+- Probe test: `probe_test.py`.
+- Analysis scripts: every figure and table is recomputed from the logs by the scripts in `docs/experiments/scripts/` and does not depend on the earlier reports.

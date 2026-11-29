@@ -1,21 +1,21 @@
-# 阶段 8 实验报告：无视觉六足的本体感知建图
+# Stage 8 experiment reports: proprioceptive mapping with a vision-free hexapod
 
-平台为 Macaroon 六足（ESP32，18 个无反馈 PWM 舵机）。能用的传感只有三样：总电流（INA260）、IMU（LSM6DSOX）和指令里程，不用相机，也不用距离传感器。每份报告开头都是目的和核心结论，接着是方法、结果和讨论（现存问题与误差来源），文末列出原始数据文件和代码位置。
+The platform is the Macaroon hexapod (ESP32, 18 PWM servos without position feedback). The only sensing available is the total current (INA260), an IMU (LSM6DSOX) and commanded odometry; there is no camera and no range sensor. Each report opens with its purpose and core conclusions, followed by methods, results and discussion (open problems and error sources), and ends with the raw data files and the code it is based on.
 
-| 报告 | 内容 | 关键数字 |
+| Report | Content | Key numbers |
 |---|---|---|
-| [X1–X5](X1-X5_baseline.md) | 基础测量：陀螺零偏与转圈、直走里程、行走中撞墙检测、静止侧探 probe L | 陀螺 4 圈误差 ≤ 0.3%；里程比例 0.845（热熔胶脚尖）；撞墙检测 6/11、误报 0/120；侧探 29/30，墙距残差 σ 2.8 mm |
-| [X6](X6_wall_angle.md) | 静止双点侧探 A/P：测与墙的夹角并对准 | 对准后残余 RMS 1.4°；零点 ±1.5°（摆放间）；朝墙时偏大约 3°；未补偿时直走横漂 17–19° |
-| [X7](X7_wall_height.md) | 逐级抬高侧探，判断墙高所在区间 | 12/12 判对；高度 > 60 mm 时机身先右移 30 mm；七档约 51 s |
-| [X8](X8_L_wall_following.md) | 沿 L 形墙跟随（2 凹 2 凸）并重建地图；应对打滑的方法评估 | 12/12 个角判对，角度 RMS 3.6°；完整成功 2/8；墙长误差 −22 … +7%（里程比例因地而异） |
+| [X1–X5](X1-X5_baseline.md) | Baseline measurements: gyro bias and in-place turns, straight-walk odometry, wall-hit detection while walking, standing side probe L | Gyro error over 4 turns ≤ 0.3%; odometry scale 0.845 (hot-glue toes); wall-hit detection 6/11 with 0/120 false alarms; side probe 29/30, wall-distance residual σ 2.8 mm |
+| [X6](X6_wall_angle.md) | Standing two-point side probe A/P: measure the angle to the wall and align to it | Residual after alignment RMS 1.4°; zero point ±1.5° (between placements); overestimates by ~3° when the nose points toward the wall; uncompensated straight walking drifts sideways by 17–19° |
+| [X7](X7_wall_height.md) | Side probes at rising heights to find the height band of a wall | 12/12 correct; above 60 mm the body first shifts 30 mm to the right; all seven levels take ~51 s |
+| [X8](X8_L_wall_following.md) | Following an L-shaped wall (2 concave + 2 convex corners) and reconstructing the map; evaluation of the countermeasures against slip | 12/12 corners classified correctly, angle RMS 3.6°; full course 2/8; wall-length error −22 … +7% (the odometry scale depends on the location) |
 
-## 文件结构
+## File layout
 
-- `figures/`：报告里的所有图和统计表（PNG）。
-- `scripts/`：重新生成这些 PNG 的分析脚本，从 `code/logs/` 读原始日志（`logs/` 不在 git 里）。
-  - 依赖：Python 3、numpy、pandas、matplotlib。
-  - 在 `scripts/` 下运行：`python3 x15.py`、`python3 x15_table.py`、`python3 x6.py`、`python3 x6_table.py`、`python3 x7.py`、`python3 x7_table.py`。
-  - X8 的步骤（在 `scripts/x8/` 下运行）：
-    1. 先对两次完整 run（`20261128_163441`、`20261128_220025`）和两个比例（`0.955`、`1.17`）各运行一次 `python3 recon.py <run> <比例>`；
-    2. 再运行 `python3 fit.py`；
-    3. 最后运行 `python3 figs.py` 和 `python3 tables.py`。
+- `figures/`: every figure and statistics table in the reports (PNG).
+- `scripts/`: the analysis scripts that regenerate these PNGs from the raw logs in `code/logs/` (`logs/` is not in git).
+  - Requirements: Python 3, numpy, pandas, matplotlib.
+  - Run in `scripts/`: `python3 x15.py`, `python3 x15_table.py`, `python3 x6.py`, `python3 x6_table.py`, `python3 x7.py`, `python3 x7_table.py`.
+  - X8 (run in `scripts/x8/`):
+    1. run `python3 recon.py <run> <scale>` once for each of the two full runs (`20261128_163441`, `20261128_220025`) and each of the two scales (`0.955`, `1.17`);
+    2. then run `python3 fit.py`;
+    3. finally run `python3 figs.py` and `python3 tables.py`.

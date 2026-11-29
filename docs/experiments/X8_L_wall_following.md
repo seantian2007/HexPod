@@ -1,260 +1,260 @@
-# X8 沿 L 形墙跟随：两个凹角、两个凸角的纯本体感知沿墙
+# X8 Following an L-shaped wall: proprioception-only wall following around two concave and two convex corners
 
-2026-11-27（单角）；2026-11-28（完整 L 形，橡胶脚尖）· 原始数据见文末
+2026-11-27 (single corner); 2026-11-28 (full L shape, rubber toes) · raw data listed at the end
 
-## 目的与核心结论
+## Purpose and core conclusions
 
-**目的。** X8 把 X1–X7 的原语串成一个沿墙控制器，原语包括陀螺航向、侧探 L、A/P 测角，以及本实验新加的前探 F 和横扫 S。机器人让墙保持在左侧，一边走一边做三件事：
+**Purpose.** X8 chains the primitives of X1–X7 into one wall-following controller. The primitives are the gyro heading, side probe L, the A/P angle measurement, and two primitives new in this experiment: the front probe F and the sweep S. The robot keeps the wall on its left and, while walking, does three things:
 
-- 自己发现凹角（前方有墙）和凸角（左侧的墙到头了）；
-- 转过角之后继续沿新墙走；
-- 用探到的接触点画出墙的地图。
+- detects concave corners (a wall ahead) and convex corners (the wall on the left ends) on its own;
+- continues along the new wall after the corner;
+- draws a map of the walls from the probe contacts.
 
-这是全地图建图之前最小的闭环。场地是房间墙角加一个箱子组成的 L 形（图 1），一圈要依次经过 2 个凹角和 2 个凸角。
+This is the smallest closed loop before full mapping. The course is an L shape formed by a room corner and a box (Figure 1); one lap passes 2 concave and then 2 convex corners.
 
-**核心结论。**
+**Core conclusions.**
 
-1. **角的类型判断和角度都可靠。** 5 个 run 共 12 个角（8 凹 4 凸），类型全部判对。在线角度 = 陀螺转角 + 新墙上 A/P 的残差，|θ| − 90° 的 mean |e| 为 3.1°，RMS 3.6°，最大 7.3°。陀螺转角本身都在 89.2–90.3°，误差主要来自 A/P。
-2. **整圈的成功率低：8 次完整尝试只成功 2 次。** 6 次失败里有 5 次发生在同一个地方：起点墙 A 走到 161 mm 时，侧向 gap 在 108 mm 的行走中增大了 32–44 mm。「gap 跳变 > 30 mm 说明到了墙端」这条规则把它误判成墙结束了。
-3. **横向滑移随地点变化，而且随机部分很大。** 用相邻两次侧探的 gap 变化反推每段的横向滑移，结果如下：
-   - 起点墙 A 需要的总补偿（前馈 + 残余）为 32 ± 3°（8 个 run，17 段）；
-   - 墙 B–D 只需要 8 ± 6°（28 段）；
-   - 空地上同样直走只需要约 10–12°。
+1. **Corner type and corner angle are reliable.** 12 corners in 5 runs (8 concave, 4 convex) were all classified correctly. Online angle = gyro turn + A/P residual on the new wall; |θ| − 90° has a mean |e| of 3.1°, RMS 3.6°, max 7.3°. The gyro turns themselves are all within 89.2–90.3°; the error comes mainly from A/P.
+2. **The full-course success rate is low: 2 of 8 complete attempts.** 5 of the 6 failures happened at the same place: 161 mm along the start wall A, the side gap grew by 32–44 mm over 108 mm of walking, and the rule "gap jump > 30 mm means a wall end" read this as the end of the wall.
+3. **Lateral slip changes with location and has a large random part.** The lateral slip of each interval is inferred from the gap change between two consecutive side probes:
+   - the total compensation needed (feed-forward + residual) on the start wall A is 32 ± 3° (8 runs, 17 intervals);
+   - walls B–D need only 8 ± 6° (28 intervals);
+   - the same straight walk on open floor needs only about 10–12°.
 
-   墙 B–D 上，每段残余的标准差为 6.3°，相当于每 100 mm 约 ±11 mm。这比侧探噪声带来的 ±2–4° 大得多，所以是真实的随机滑移。
-4. **自适应横向前馈让起点墙能走通，但成功的证据只有一次。** 前馈角 drift 每次加上测到的残余滑移的 0.6 倍（限幅 6–30°）。22:00 那次在起点墙 A 上，第一次更新就把残余滑移从 19° 压到 ≤ 6°，并且走完了整圈。在这之前，同一位置的 5 次尝试都失败了。
-5. **地图的方向准，长度不准。**
-   - 墙的直线度（侧探点到拟合直线的 rms）在墙 B–E 上为 3.7–13.4 mm。
-   - 相邻墙的方向差取自整面墙陀螺航向的中位数，|e| 平均为 1.4°。
-   - 用空地标定的里程比例 0.955 时，墙长偏差为 −22% 到 +7%，角点位置误差为 14–35 cm。
-   - 在墙 B 现场用尺子测得的里程比例是 1.15–1.18，比空地的 0.96 高约 20%。换成 1.17 之后，墙 D 又变成 +35% / +53%。没有哪一个比例能让三面墙同时对上。
+   On walls B–D the standard deviation of the per-interval residual is 6.3°, about ±11 mm per 100 mm. That is much larger than the ±2–4° caused by side-probe noise, so it is real random slip.
+4. **An adaptive lateral feed-forward gets the robot through the start wall, but there is only one successful case.** The feed-forward angle drift is increased by 0.6 times each measured residual slip (clamped to 6–30°). In the 22:00 run on the start wall A, the first update cut the residual slip from 19° to ≤ 6°, and the run completed the course. The 5 earlier attempts at the same spot had all failed.
+5. **The map gets directions right but lengths wrong.**
+   - Wall straightness (rms of the side-probe points to the fitted line) is 3.7–13.4 mm on walls B–E.
+   - The direction difference between adjacent walls, taken from the median gyro heading along each whole wall, has a mean |e| of 1.4°.
+   - With the odometry scale 0.955 calibrated on open floor, wall lengths are off by −22% to +7% and corner positions by 14–35 cm.
+   - The odometry scale measured with a ruler next to wall B is 1.15–1.18, about 20% above the open-floor 0.96. With 1.17, wall D becomes +35% / +53% instead. No single scale fits all three walls.
 
-   沿墙方向的距离目前只能靠指令里程，这是建图里最大的误差源。
-6. **耗时。** 一圈 13.6 / 17.4 min，其中 55–57% 的时间是静止探测，共 101 / 129 次，每次平均约 4.5 s。
+   Distance along the wall comes only from the commanded odometry, and this is the largest error source in the map.
+6. **Time.** One lap takes 13.6 / 17.4 min, of which 55–57% is spent probing while standing: 101 / 129 probes, about 4.5 s each on average.
 
-![表 1](figures/x8_table1_summary.png)
+![Table 1](figures/x8_table1_summary.png)
 
-*表 1. X8 结果汇总。两个时间指两次完整成功的 run：11-28 16:34 和 22:00。*
-
----
-
-## 1 方法
-
-### 1.1 场地与真值
-
-![图 1](figures/x8_fig1_course.png)
-
-*图 1. 场地俯视图（按比例）。灰色为实体（房间墙和箱子）。蓝色虚线为机身中心的名义路径，离墙约 285 mm（脚尖圆半径 260 mm + gap 25 mm）。左下角是按比例画的机器人，虚线圆为脚尖圆。墙 A、E 的长度没有量。*
-
-- 真值用卷尺量：墙 B 117 cm，C 71 cm，D 59 cm。角 1、2 是凹角，角 3、4 是凸角。四个角都按 90° 计，墙角本身没有单独测角。
-- 起点由人手摆放：机身目测与墙 A 平行，L2 脚尖离墙约 25 mm。起点位置没有测量。
-- 地面相同，电池电压 7.1–7.7 V（见表 2）。
-
-### 1.2 控制器
-
-![图 2](figures/x8_fig2_algorithm.png)
-
-*图 2. 沿墙控制器（`x8_follow.py`）。上半部分为每一步的主循环，下半部分为凹角 (a) 和凸角 (b) 的处理流程。所有探测都在静止时做；行走和横移时都用陀螺把航向锁在 wall_yaw。*
-
-几点补充：
-
-- **步长 50 mm。** 前探只能看到约 55 mm 远，所以每走 50 mm 必须前探一次，否则 L1 会撞上前墙。
-- **为什么只在必要时做 A/P。** A/P 只在起点、每个角之后，以及 gap 趋势异常时做（约 10 s 一次），其余时间航向交给陀螺。
-- **横向前馈。** 行走时叠加一个朝墙的横向 stick，v_lat = −tan(drift) · v_fwd（来自 X6）。drift 的初值为 9°（11-28 21:40 之后改为 12°）。每次侧探都按残余滑移更新一次 drift（定义见 §1.4）。
-- **转身补偿。** 右转 ≥ 45° 时，转完再走一个前馈位移，每 90° 为 (−37.5, −50) mm，用来抵消原地转身带来的机身平移（空地实测两次：(−30, −55)、(−45, −45) mm）。左转三次实测方向不一致，所以不补偿。
-- **里程。** 沿墙距离 = 步态指令里程 × ODO_SCALE。ODO_SCALE 用 11-28 空地上 10 × 50 mm 直走标定，为 0.955。
-
-### 1.3 新原语：前探 F 与横扫 S
-
-![图 3](figures/x8_fig3_probes.png)
-
-*图 3. (a) 前探 F：L1 脚尖（在机身中心前方 225 mm）沿 +x 外伸，碰到前墙时的外伸量为 ext。(b) F 的标定：前墙距离 0 / 17 / 40 / 60 mm 各测 3 次；88 mm 时伸到 95 mm 上限也没碰到。(c) 横扫 S：L2 脚尖先移到 x = +20 mm，向左越过原来的墙线，再沿 −x 后扫，直到碰到墙的端面。p 为机身中心已经越过墙端的距离。(d) S 的标定：墙端在扫描起点后方 0 / 20 / 55 / 70 mm，各测 1 次。*
-
-- **F。** 判据和侧探相同（电流比基线高 150 mA），标定结果为 ext = gap + 27（最小二乘斜率 1.003），残差 σ 5.0 mm，最大 9.0 mm。可用范围约 0–60 mm。电流噪声偶尔会造成假接触，所以碰到之后再用全程慢速探一次确认，第二次必须在第一次 ext + 15 mm 以内碰到。
-- **S。** 读数比真值偏大 +26 / +9 / +2 / +10 mm，取中位 9.5 mm 作为偏置，p = ext − 20 − 9.5。只有 4 个点。0 mm 那一点偏大 26 mm，可能是墙端正好落在扫描起点上。凸角处机器人按 285 − p 前走，让机身中心越过墙端 285 mm 后再左转。
-
-### 1.4 离线分析
-
-**地图重建。**
-
-1. 航位推算：位置 = 原始里程（hypot）× 比例，航向取陀螺，大于 45° 的右转加上 TURN_SHIFT。
-2. 每次侧探或 A/P 接触都换算成脚尖在世界坐标里的位置；gap > 60 mm 的点不用。
-3. 按角把接触点分到墙 A–E。每面墙的方向取该墙探测期间陀螺航向的中位数，位置取各点法向偏移的中位数。
-4. 相邻两墙的交点作为角点。
-5. 把整张图平移、旋转，使角 1 在原点、墙 B 沿 +x，再与卷尺真值比较。
-
-由此得到：墙长 = 相邻角点之间的距离；直线度 = 接触点到本墙直线的 rms。
-
-**残余滑移。** 取相邻两次侧探，要求中间只有直线行走（有横移的话，从横移后那次侧探重新算起）。残余滑移 = atan(Δgap / 走过的距离)，正值表示离墙。「需要的总补偿」近似取 drift + 残余。
-
-这个近似在 22:00 的墙 A 上得到了检验：drift 从 12° 升到 29.5°，五段的 drift + 残余始终在 29.0–32.8°。有两次读数是脚尖擦过墙端造成的 gap 跳变（16:11 墙 C、16:34 墙 C），已从统计中剔除。
-
-**样本。**
-
-- 11-27 有 2 个单凹角 run，只用于统计角度。
-- 11-28 16:11–22:00 有 8 次完整尝试。这 8 次之间代码仍在调整，所以并不是同一版本的重复实验：
-  - 16:11：自适应增益 0.5，下限 0°；
-  - 16:34–21:47：增益 0.3，范围 6–20°。另外因为对齐后没有设参考点，4 次失败的 run 在墙 A 上自适应根本没有生效；
-  - 22:00：增益 0.6，范围 6–30°。
+*Table 1. Summary of X8. Where two values are given, they refer to the two fully successful runs: 11-28 16:34 and 22:00.*
 
 ---
 
-## 2 结果
+## 1 Method
 
-### 2.1 角
+### 1.1 Course and ground truth
 
-见图 5a、表 1。
+![Figure 1](figures/x8_fig1_course.png)
 
-- 12 个角的类型全部判对。
-  - 凹角靠前探：8 次前探接触全部是真的墙。
-  - 凸角靠侧探失联加 S 扫：4 次 S 都找到了墙端，p = 12.5 / 15.3 / 42.1 / 91.7 mm。
-- 在线角度的误差：凹角均值 +0.6°，凸角均值 −2.1°，全体 RMS 3.6°。陀螺转角都在 89.2–90.3°，而新墙上的 A/P 残差在 −7.1° 到 +4.9° 之间。所以在线角度的误差基本上就是「转角前那面墙的 A/P 误差」和「转角后这面墙的 A/P 误差」之差。按 X6 的结论，单次 A/P 在不同摆放之间的 σ 约 1.5°，朝墙方向还会偏大约 3°。
-- 地图里相邻墙的方向差（取整面墙陀螺航向的中位数）为 −89.6 / −95.5 / +88.7 / +89.7°（16:34）和 −88.2 / −90.7 / +90.9 / +90.5°（22:00），8 个角的 |e| 平均 1.4°。
+*Figure 1. Top view of the course (to scale). Grey: solid objects (room walls and the box). Dashed blue: nominal path of the body centre, about 285 mm from the wall (toe-circle radius 260 mm + gap 25 mm). Lower left: the robot to scale; the dashed circle is the toe circle. The lengths of walls A and E were not measured.*
 
-### 2.2 地图
+- Ground truth from a tape measure: wall B 117 cm, C 71 cm, D 59 cm. Corners 1 and 2 are concave, corners 3 and 4 convex. All four corners are taken as 90°; the corner angles themselves were not measured.
+- The start pose is set by hand: the body is visually parallel to wall A, with the L2 toe about 25 mm from the wall. The start position was not measured.
+- Same floor throughout; battery voltage 7.1–7.7 V (see Table 2).
 
-![图 4](figures/x8_fig4_maps.png)
+### 1.2 Controller
 
-*图 4. 两次完整成功的离线重建地图（里程比例 0.955），已对齐到角 1 和墙 B。灰色粗线为卷尺真值；黑线为拟合出的墙；彩色点为侧探和 A/P 的接触点；三角为前探接触点；红箭头从真值角点指向地图角点。*
+![Figure 2](figures/x8_fig2_algorithm.png)
 
-![图 5](figures/x8_fig5_accuracy.png)
+*Figure 2. The wall-following controller (`x8_follow.py`). Top: main loop per step. Bottom: handling of a concave corner (a) and a convex corner (b). All probes are done while standing; during walking and strafing the heading is locked to wall_yaw on the gyro.*
 
-*图 5. (a) 12 个角的在线角度误差，横线为组均值，颜色表示 run。(b) 地图墙长误差。实心为比例 0.955（空地标定），空心为 1.17（墙 B 现场标定）。(c) 角点位置误差，实心与空心的含义同 (b)。*
+Additional notes:
 
-- **直线度。** 墙 B–E 为 3.7–13.4 mm（16:34）和 4.2–8.6 mm（22:00）。起点墙 A 为 14.5 / 30.3 mm，因为那里横移和滑移都最多。
-- **墙长。** 比例 0.955 时为 B −12 / −22%、C −19 / −21%、D +7 / −8%。比例 1.17 时为 B −4 / −15%、C 0 / −3%、D +53 / +35%。B、C 需要大比例，D 却需要小比例。D 的里程里有一大块来自凸角动作：S 扫之后前走 193–276 mm，转完再前走 380 mm。这几段长距离行走的比例可能和沿墙时每次 50 mm 的短步不一样，但没有单独测过。
-- **角点位置。** 比例 0.955 时为 14 / 24 / 17 cm（16:34）和 26 / 31 / 35 cm（22:00）。误差几乎全部沿墙方向，法向位置由侧探直接测出，基本是准的。
+- **50 mm steps.** The front probe sees only about 55 mm ahead, so it must run after every 50 mm of walking, or L1 would hit the wall ahead.
+- **Why A/P only when needed.** A/P (about 10 s each) runs only at the start, after each corner, and when the gap trend looks wrong; the rest of the time the gyro holds the heading.
+- **Lateral feed-forward.** While walking, a lateral stick toward the wall is added, v_lat = −tan(drift) · v_fwd (from X6). drift starts at 9° (12° from 11-28 21:40 on). Every side probe updates drift with the residual slip (defined in §1.4).
+- **Turn compensation.** After a right turn of ≥ 45°, a feed-forward displacement of (−37.5, −50) mm per 90° is walked to cancel the body translation caused by turning in place (two open-floor measurements: (−30, −55) and (−45, −45) mm). Three measured left turns pointed in inconsistent directions, so left turns are not compensated.
+- **Odometry.** Distance along the wall = commanded gait odometry × ODO_SCALE. ODO_SCALE = 0.955, calibrated on 11-28 with 10 × 50 mm straight walks on open floor.
 
-### 2.3 沿墙控制
+### 1.3 New primitives: front probe F and sweep S
 
-![图 6](figures/x8_fig6_trace.png)
+![Figure 3](figures/x8_fig3_probes.png)
 
-*图 6. 22:00 那次 run 的控制量。(a) 侧向 gap。实心点为每步的第一次侧探，空心点为横移后的复探，箭头连接同一次修正前后的两个读数。灰带为保持带 15–40 mm。每个角之后的第一次侧探没有写进步骤日志，所以图中缺这一点。(b) 橙线为前馈 drift（指令值），蓝点为下一次侧探测到的残余滑移，正值表示离墙。*
+*Figure 3. (a) Front probe F: the L1 toe (225 mm ahead of the body centre) extends along +x; ext is the extension when it touches the wall ahead. (b) Calibration of F: front-wall distances 0 / 17 / 40 / 60 mm, 3 trials each; at 88 mm the toe reached the 95 mm limit without contact. (c) Sweep S: the L2 toe first moves to x = +20 mm, reaches out to the left past the old wall line, then sweeps back along −x until it touches the end face of the wall. p is how far the body centre already is past the wall end. (d) Calibration of S: wall end 0 / 20 / 55 / 70 mm behind the start of the sweep, 1 trial each.*
 
-- **gap 落在 15–40 mm 带内的比例。** 18/29，均值 32.8 mm（16:34）；29/42，均值 28.8 mm（22:00）。两次成功的 run 都没有在墙中段丢墙。
-- **横移量不可控。** 指令横移 20 mm，实际在墙 B–D 上移了 24–36 mm，在墙 A 上只有 14–21 mm。墙 B 上于是出现「太近 → 右移 → 太远 → 左移」的来回振荡，gap 在 5 和 48 mm 之间跳（图 6a，3–6 min）。
-- **自适应前馈。**
-  - 墙 A 上 drift 从 12° 连续升到 30°（上限），残余滑移从 19° 降到 2–6°。
-  - 进入墙 B 后，残余变成 −13°（向墙滑），drift 用 5 次更新从 30° 降到 6°。
-  - 墙 C 上残余在 −18° 到 +9° 之间来回跳，drift 跟着在 6–11° 之间摆动。
+- **F.** Same contact rule as the side probe (current 150 mA above the baseline). Calibration: ext = gap + 27 (least-squares slope 1.003), residual σ 5.0 mm, max 9.0 mm. Usable range about 0–60 mm. Current noise occasionally causes a false contact, so every contact is confirmed by a second probe that is slow all the way and must touch within the first ext + 15 mm.
+- **S.** The readings exceed the truth by +26 / +9 / +2 / +10 mm; the median, 9.5 mm, is used as the bias: p = ext − 20 − 9.5. There are only 4 points. The 26 mm excess at 0 mm may be because the wall end lay exactly at the start of the sweep. At a convex corner the robot walks forward 285 − p so that the body centre is 285 mm past the wall end before it turns left.
 
-### 2.4 完整尝试与失败方式
+### 1.4 Offline analysis
 
-![表 2](figures/x8_table2_attempts.png)
+**Map reconstruction.**
 
-*表 2. 11-28 的 8 次完整尝试。Start A/P 是起点对齐时的读数，负值表示机头朝墙。*
+1. Dead reckoning: position = raw odometry (hypot) × scale; heading from the gyro; TURN_SHIFT added for right turns larger than 45°.
+2. Every side-probe or A/P contact is converted to the toe position in world coordinates; points with gap > 60 mm are discarded.
+3. Contacts are assigned to walls A–E by corner. Each wall's direction is the median gyro heading while probing that wall; its position is the median normal offset of its points.
+4. The intersections of adjacent walls are the corner points.
+5. The whole map is translated and rotated so that corner 1 is at the origin and wall B runs along +x, then compared with the tape-measure truth.
 
-- **5 次起点墙失败的过程完全一样。**
-  1. 对齐后走 54 mm，gap 增大 21–29 mm，对应残余滑移 21–28°，当时的前馈只有 9–12°。
-  2. 横移拉回来，再走 108 mm 后侧探，gap 又增大 32–44 mm（17–22°）。
-  3. 超过 30 mm 的跳变阈值，于是判为墙端。随后的 S 扫什么也没碰到：脚尖只伸到旧墙线外 25 mm，够不着已经滑远的墙。程序按「墙端在身后」处理，最后由人工停止，或前走时前探碰到墙 B 而停下。
-- **16:34 那次能成功，是因为起点离角 1 近。** 墙 A 只走了 161 mm 就碰到前墙。它的第一段残余是 22°，和失败的几次一样大。
-- **16:11 那次停在墙 C 的末端。** 当时还没有跳变规则：L2 擦过墙端，gap 从 40 跳到 81 mm，被当成滑移，于是向墙横移 4 次，可那里已经没有墙了。
-- **起点 A/P 读数。** 机器人是人手按「平行」摆放的，但 A/P 读到 3.6–22.4°。只有 21:47 那次用尺子核对过，量得 12°，A/P 读 14.3°。
+From this: wall length = distance between adjacent corner points; straightness = rms of the contacts to their own wall line.
 
-### 2.5 里程比例与横向滑移
+**Residual slip.** Take two consecutive side probes with only straight walking in between (after a strafe, counting restarts from the probe that follows the strafe). Residual slip = atan(Δgap / distance walked); positive means away from the wall. "Total compensation needed" is approximated as drift + residual.
 
-![图 7](figures/x8_fig7_odometry_slip.png)
+This approximation was checked on wall A in the 22:00 run: as drift rose from 12° to 29.5°, drift + residual stayed within 29.0–32.8° over the five intervals. Two readings were gap jumps caused by the toe brushing past a wall end (16:11 wall C, 16:34 wall C) and are excluded from the statistics.
 
-*图 7. (a) 用尺子量的实际距离 ÷ 原始里程，右侧为当时的电池电压。蓝色：空地前后走；橙色：墙 B 现场前走（含探测），drift 分别为 6 / 12 / 20°；灰色：空地横移。(b) 每段的残余滑移对当时的前馈 drift。绿点为起点墙 A，蓝点为墙 B–D，均来自跟墙流程（8 个 run）。菱形为只直走、不横移不对齐的对照测量。虚线为「drift + 残余 = 常数」。*
+**Sample.**
 
-- **里程比例。**
-  - 空地前走 0.939–0.964（n = 5）。
-  - 空地后退 0.86–0.93。
-  - 墙 B 现场前走 1.146–1.184（n = 4）。三种 drift（6 / 12 / 20°）下比例相同，所以它和横向前馈无关。
-  - 横移：左 0.58–0.61，右 0.74–0.91。
-
-  空地测试时电池为 7.3–7.4 V，墙 B 现场为 7.1–7.2 V，所以「地点」和「电压」两个因素没有分开。
-- **横向滑移。**
-  - 起点墙 A 的点落在「drift + 残余 ≈ 30°」这条线附近：17 段的均值为 32°，σ 3°。
-  - 墙 B–D 的点散在 8° 线附近，σ 6°。
-  - 在起点墙边只直走（不横移、不对齐）时，残余为 8.6°（前馈 12°），相当于总共只需要约 21°。可见跟墙流程本身（每两步横移一次、静止探测）在这个位置还额外带来约 10° 的滑移。
-  - 空地上只直走时，残余为 1.3–3.1°（前馈 9°）。
-
-### 2.6 耗时
-
-![图 8](figures/x8_fig8_time.png)
-
-*图 8. 两次完整 run 的时间分配。「命令间静止」包括步态停稳、Python 端的等待和对齐时的计算。*
-
-探测占 55–57% 的时间，真正走路只占 14–16%。直线段上每走 50 mm 需要 12–20 s（每步一次前探，每两步一次侧探；横移多的墙 B 最慢），也就是 0.3–0.4 cm/s。算上转角，整圈平均约 0.3 cm/s（22:00 那次 17.4 min 沿了约 3 m 墙）。
+- 11-27: 2 single concave-corner runs, used only for the angle statistics.
+- 11-28 16:11–22:00: 8 complete attempts. The code was still being adjusted between them, so they are not repetitions of one version:
+  - 16:11: adaptation gain 0.5, lower limit 0°;
+  - 16:34–21:47: gain 0.3, range 6–20°. Also, because no reference point was set after alignment, the adaptation never took effect on wall A in 4 of the failed runs;
+  - 22:00: gain 0.6, range 6–30°.
 
 ---
 
-## 3 应对 toe 滑动和机身不平的现有方法及评估
+## 2 Results
 
-脚尖打滑和机身不平（各脚尖高度不一）在 X6–X8 中表现为三种误差：
+### 2.1 Corners
 
-- **转动**：航向偏；
-- **横向平移**：离墙越走越远，或越走越近；
-- **纵向平移**：实际走的距离和里程对不上。
+See Figure 5a and Table 1.
 
-下表列出目前用到的全部对策，以及 X8 数据对每一项的检验。
+- All 12 corners were classified correctly.
+  - Concave corners rely on the front probe: all 8 front contacts were real walls.
+  - Convex corners rely on losing the side contact plus the S sweep: all 4 sweeps found the wall end, with p = 12.5 / 15.3 / 42.1 / 91.7 mm.
+- Online angle error: mean +0.6° at concave corners, −2.1° at convex corners, RMS 3.6° overall. The gyro turns are all within 89.2–90.3°, while the A/P residuals on the new wall range from −7.1° to +4.9°. The online angle error is therefore essentially the difference between the A/P error on the wall before the corner and the A/P error on the wall after it. According to X6, a single A/P has σ ≈ 1.5° between placements and overestimates by about 3° when facing the wall.
+- In the map, the direction differences between adjacent walls (median gyro heading along each whole wall) are −89.6 / −95.5 / +88.7 / +89.7° (16:34) and −88.2 / −90.7 / +90.9 / +90.5° (22:00); the mean |e| over the 8 corners is 1.4°.
 
-![表 3](figures/x8_table3_countermeasures.png)
+### 2.2 Map
 
-*表 3. 对策与证据。「Needed」为 §2.5 估计的 drift + 残余。*
+![Figure 4](figures/x8_fig4_maps.png)
 
-**评估。**
+*Figure 4. Offline reconstructed maps of the two fully successful runs (odometry scale 0.955), aligned to corner 1 and wall B. Thick grey lines: tape-measure truth. Black lines: fitted walls. Coloured dots: side-probe and A/P contacts. Triangles: front-probe contacts. Red arrows point from the true corner to the map corner.*
 
-1. **转动已经基本解决。** 每次行走和横移都用陀螺锁航向。12 个角的陀螺转角与 90° 相差不超过 0.8°，沿墙航向保持在 ±1° 以内。陀螺零偏在静止时自动重估（X1）；地图里相邻墙的方向差 |e| 平均 1.4°，十几分钟的 run 里没有看到明显的航向累积漂移。
-2. **横向平移的均值可以补，随机部分只能靠闭环兜底。**
-   - 自适应前馈能追上「某个位置、某个朝向」的平均滑移：起点墙从 0/5 变成 1/1，但这只是一次成功。
-   - 它补不了每段 σ ≈ 6° 的随机部分。而且它本身就是拿一个噪声很大的量来做积分（每次加 0.6 × 单段残余），所以 drift 会跟着噪声摆动（墙 C 上在 6–11° 之间）。
-   - 真正保住不丢墙的是 gap 闭环，也就是每两步侧探一次、超出 15–40 mm 就横移。闭环的问题是横移本身也不准，实际距离是指令的 0.7–1.8 倍，因此会振荡。
-3. **有些规则修好了一种失败，又引出另一种。** gap 跳变 > 30 mm 判墙端，是为了 16:11 那次「擦过墙端」加的；结果起点墙每走 108 mm 滑出 32–44 mm 时，它被同样触发。更稳妥的判据应当把当前的滑移水平考虑进去，或者跳变之后先横移复探一次再下结论。这样的复探多花约 10 s，但能区分「墙还在」和「墙结束」。
-4. **纵向平移（沿墙距离）目前没有任何对策。** 陀螺看不到平移；侧探只测法向距离；前探只在凹角处、S 只在凸角处给出一次沿墙方向的绝对位置。里程比例在空地和墙 B 现场相差约 20%，地图墙长因此偏 −22% 到 +53%。这和脚尖打滑「随机、不可控」的判断一致：与其追求更准的补偿，不如在地图层面接受它，用角点和闭合回路的几何约束去修正墙长。这一点还没有实验验证。
-5. **样本量小。** 2 次完整成功、8 次尝试之间代码仍在变，电池电压在 7.1–7.7 V 之间。上面所有「有效」的结论都需要在冻结代码后重复多次，才能给出成功率。
+![Figure 5](figures/x8_fig5_accuracy.png)
+
+*Figure 5. (a) Online angle error at the 12 corners; horizontal lines are group means, colours indicate the run. (b) Map wall-length error. Filled: scale 0.955 (open-floor calibration); open: 1.17 (calibrated next to wall B). (c) Corner position error; filled and open as in (b).*
+
+- **Straightness.** Walls B–E: 3.7–13.4 mm (16:34) and 4.2–8.6 mm (22:00). The start wall A: 14.5 / 30.3 mm, because that is where strafing and slip were greatest.
+- **Wall length.** With scale 0.955: B −12 / −22%, C −19 / −21%, D +7 / −8%. With scale 1.17: B −4 / −15%, C 0 / −3%, D +53 / +35%. B and C need a large scale, D a small one. A large part of D's odometry comes from the convex-corner manoeuvre: 193–276 mm forward after the S sweep, then 380 mm forward after the turn. The scale of these long walks may differ from that of the 50 mm steps along a wall, but it has not been measured separately.
+- **Corner position.** With scale 0.955: 14 / 24 / 17 cm (16:34) and 26 / 31 / 35 cm (22:00). The error lies almost entirely along the wall; the normal position is measured directly by the side probes and is essentially correct.
+
+### 2.3 Wall-following control
+
+![Figure 6](figures/x8_fig6_trace.png)
+
+*Figure 6. Control signals of the 22:00 run. (a) Side gap. Filled dots: first side probe of each step; open dots: re-probes after a strafe; arrows connect the two readings before and after the same correction. The grey band is the 15–40 mm holding band. The first side probe after each corner is not in the step log, so that point is missing. (b) Orange line: feed-forward drift (commanded); blue dots: residual slip measured by the next side probe, positive = away from the wall.*
+
+- **Share of gaps inside the 15–40 mm band.** 18/29, mean 32.8 mm (16:34); 29/42, mean 28.8 mm (22:00). Neither successful run lost the wall in the middle of a wall.
+- **Strafe distance is not controllable.** A commanded 20 mm strafe actually moved 24–36 mm on walls B–D and only 14–21 mm on wall A. On wall B this produced a back-and-forth oscillation of "too close → strafe right → too far → strafe left", with the gap jumping between 5 and 48 mm (Figure 6a, 3–6 min).
+- **Adaptive feed-forward.**
+  - On wall A, drift rose steadily from 12° to 30° (the cap), and the residual slip fell from 19° to 2–6°.
+  - On entering wall B, the residual became −13° (slipping toward the wall), and drift came down from 30° to 6° over 5 updates.
+  - On wall C, the residual jumped between −18° and +9°, and drift swung between 6° and 11° with it.
+
+### 2.4 Complete attempts and failure modes
+
+![Table 2](figures/x8_table2_attempts.png)
+
+*Table 2. The 8 complete attempts on 11-28. Start A/P is the reading at the start alignment; negative means the nose points toward the wall.*
+
+- **The 5 start-wall failures followed exactly the same sequence.**
+  1. After alignment the robot walked 54 mm and the gap grew by 21–29 mm, a residual slip of 21–28°, while the feed-forward was only 9–12°.
+  2. A strafe pulled it back in; after another 108 mm of walking the side probe found the gap had grown by another 32–44 mm (17–22°).
+  3. This exceeded the 30 mm jump threshold and was taken as the wall end. The S sweep that followed touched nothing: the toe reached only 25 mm beyond the old wall line and could not get to the wall the robot had slid away from. The program then treated the wall end as being behind the robot; the run was stopped by hand, or stopped when the front probe touched wall B while walking forward.
+- **The 16:34 run succeeded because it started close to corner 1.** It walked only 161 mm along wall A before touching the wall ahead. Its first residual was 22°, as large as in the failed runs.
+- **The 16:11 run stopped at the end of wall C.** The jump rule did not exist yet: L2 brushed past the wall end, the gap jumped from 40 to 81 mm, this was taken as slip, and the robot strafed toward the wall 4 times where there was no wall any more.
+- **Start A/P readings.** The robot was placed "parallel" by hand, yet A/P read 3.6–22.4°. Only the 21:47 start was checked with a ruler: 12° measured, 14.3° read by A/P.
+
+### 2.5 Odometry scale and lateral slip
+
+![Figure 7](figures/x8_fig7_odometry_slip.png)
+
+*Figure 7. (a) Actual distance measured with a ruler ÷ raw odometry, with the battery voltage at the time on the right. Blue: forward and backward walks on open floor; orange: forward walks next to wall B (with probing), drift 6 / 12 / 20°; grey: strafes on open floor. (b) Residual slip per interval against the feed-forward drift at the time. Green: start wall A; blue: walls B–D; both from the wall-following procedure (8 runs). Diamonds: control measurements with straight walking only, no strafing or alignment. Dashed lines: "drift + residual = constant".*
+
+- **Odometry scale.**
+  - Forward on open floor: 0.939–0.964 (n = 5).
+  - Backward on open floor: 0.86–0.93.
+  - Forward next to wall B: 1.146–1.184 (n = 4). The scale was the same at all three drift values (6 / 12 / 20°), so it does not depend on the lateral feed-forward.
+  - Strafing: left 0.58–0.61, right 0.74–0.91.
+
+  The battery was at 7.3–7.4 V for the open-floor tests and 7.1–7.2 V next to wall B, so location and voltage are confounded.
+- **Lateral slip.**
+  - The start-wall A points lie near the line "drift + residual ≈ 30°": the 17 intervals have a mean of 32°, σ 3°.
+  - The wall B–D points scatter around the 8° line, σ 6°.
+  - Walking straight only (no strafing, no alignment) next to the start wall gave a residual of 8.6° (feed-forward 12°), i.e. only about 21° needed in total. So at this location the wall-following procedure itself (a strafe every two steps, standing probes) adds about 10° of slip.
+  - Walking straight only on open floor gave a residual of 1.3–3.1° (feed-forward 9°).
+
+### 2.6 Time
+
+![Figure 8](figures/x8_fig8_time.png)
+
+*Figure 8. Time budget of the two complete runs. "Standing between commands" includes the gait settling, waiting on the Python side and computation during alignment.*
+
+Probing takes 55–57% of the time and actual walking only 14–16%. On straight segments every 50 mm takes 12–20 s (a front probe every step, a side probe every two steps; wall B, with the most strafing, is slowest), i.e. 0.3–0.4 cm/s. Including the corners, the average over a lap is about 0.3 cm/s (the 22:00 run followed about 3 m of wall in 17.4 min).
 
 ---
 
-## 4 讨论
+## 3 Current countermeasures against toe slip and an uneven body, and their evaluation
 
-### 4.1 仍存在的问题
+In X6–X8, toe slip and an uneven body (unequal toe heights) show up as three kinds of error:
 
-1. **沿墙距离不可观测，里程比例因地而异。** 空地 0.96，墙 B 现场 1.15–1.18。地点和电压的影响没有分开；凸角长距离行走的比例也没有单独测。在比例问题解决之前，地图只有拓扑（角的顺序和类型）和方向是可信的，长度不可信。
-2. **起点墙 A 的滑移原因不明。** 同一位置只直走，需要约 21° 的补偿；在跟墙流程里需要约 32°；空地上只需 10–12°。可能和该处地面（材质、坡度）有关，也可能和「横移后紧接着行走」有关，两者还没分开。
-3. **横移距离不可控。** 20 mm 的指令实际走 14–36 mm，而且随墙而变，造成 gap 振荡和多余的探测。
-4. **起点对齐的读数没有得到验证。** 人手摆放的起点 A/P 读到 3.6–22.4°，而同一面平直墙上仔细平行摆放时（X6 零点标定）只读到 +0.3 ± 1.5°。两者的差别是摆放本身造成的，还是起点位置的墙面或地面造成的，只做过一次尺量核对。
-5. **墙端判据与大滑移冲突**（见 §3 第 3 条）。
-6. **慢。** 每次探测约 4.5 s，探测占一半以上的时间，整圈平均约 0.3 cm/s。全地图实验之前需要减少探测次数，或缩短单次探测时间。
-7. **S 的标定只有 4 个点**，而且其中有一个 +26 mm 的离群值。
+- **rotation**: heading error;
+- **lateral translation**: drifting away from, or toward, the wall;
+- **longitudinal translation**: the distance actually walked does not match the odometry.
 
-### 4.2 误差来源
+The table below lists every countermeasure currently in use and what the X8 data say about each.
 
-| 来源 | 对哪个量 | 量级 |
+![Table 3](figures/x8_table3_countermeasures.png)
+
+*Table 3. Countermeasures and evidence. "Needed" is drift + residual as estimated in §2.5.*
+
+**Evaluation.**
+
+1. **Rotation is essentially solved.** Every walk and strafe locks the heading on the gyro. The gyro turns at the 12 corners are within 0.8° of 90°, and the heading along a wall stays within ±1°. The gyro bias is re-estimated automatically while standing (X1); the direction difference between adjacent walls in the map has a mean |e| of 1.4°, and no noticeable accumulated heading drift appears in runs of over ten minutes.
+2. **The mean of the lateral translation can be compensated; the random part can only be caught by the closed loop.**
+   - The adaptive feed-forward can track the mean slip of a given location and heading: the start wall went from 0/5 to 1/1, but that is a single success.
+   - It cannot compensate the random part, σ ≈ 6° per interval. It also integrates a very noisy quantity (adding 0.6 × each single-interval residual), so drift swings with the noise (6–11° on wall C).
+   - What actually keeps the wall from being lost is the gap loop: a side probe every two steps and a strafe whenever the gap leaves 15–40 mm. Its weakness is that the strafe itself is inaccurate, moving 0.7–1.8 times the command, which causes oscillation.
+3. **Some rules fix one failure and create another.** The rule "gap jump > 30 mm means a wall end" was added for the 16:11 failure of brushing past a wall end; it then fires in the same way when the robot slides out 32–44 mm per 108 mm on the start wall. A safer rule would take the current slip level into account, or, after a jump, strafe in and probe once more before deciding. Such a re-probe costs about 10 s but distinguishes "the wall is still there" from "the wall has ended".
+4. **There is no countermeasure at all for longitudinal translation (distance along the wall).** The gyro cannot see translation; the side probe measures only the normal distance; the front probe at concave corners and S at convex corners each give a single absolute position along the wall. The odometry scale differs by about 20% between the open floor and the wall B site, and the map wall lengths are off by −22% to +53% as a result. This agrees with the assessment that toe slip is random and uncontrollable: rather than pursue more accurate compensation, it is better to accept it at the map level and correct wall lengths with geometric constraints from the corners and loop closure. This has not been tested experimentally.
+5. **The sample is small.** There are 2 complete successes; the code changed between the 8 attempts, and the battery voltage varied between 7.1 and 7.7 V. Every "works" conclusion above needs many repetitions with frozen code before a success rate can be given.
+
+---
+
+## 4 Discussion
+
+### 4.1 Open problems
+
+1. **Distance along the wall is unobservable, and the odometry scale depends on the location.** 0.96 on open floor, 1.15–1.18 next to wall B. The effects of location and voltage have not been separated, and the scale of the long convex-corner walks has not been measured separately. Until the scale problem is solved, only the map's topology (order and type of corners) and directions can be trusted, not its lengths.
+2. **The cause of the slip on the start wall A is unknown.** Walking straight only at the same spot needs about 21° of compensation; within the wall-following procedure about 32°; on open floor only 10–12°. It may be related to the floor there (material, slope), or to "walking right after a strafe"; the two have not been separated.
+3. **Strafe distance is not controllable.** A 20 mm command actually moves 14–36 mm, varying from wall to wall, which causes gap oscillation and extra probes.
+4. **The start-alignment reading is unverified.** Hand-placed starts read 3.6–22.4° on A/P, while careful parallel placement on a flat wall (the X6 zero-point calibration) read only +0.3 ± 1.5°. Whether the difference comes from the placement itself or from the wall or floor at the start, only a single ruler check has been made.
+5. **The wall-end rule conflicts with large slip** (see §3, item 3).
+6. **Slow.** Each probe takes about 4.5 s, probing takes more than half of the time, and a lap averages about 0.3 cm/s. Before the full mapping experiment the number of probes must come down, or each probe must get shorter.
+7. **S is calibrated with only 4 points**, one of which is a +26 mm outlier.
+
+### 4.2 Error sources
+
+| Source | Affects | Magnitude |
 |---|---|---|
-| 里程比例随地点（及电压）变化：0.96 vs 1.17 | 墙长、角点位置 | 墙长 −22 … +53%，角点 14–35 cm |
-| 单次 A/P 误差（X6：摆放间 σ 1.5°，朝墙时偏大约 3°） | 在线角度 | 两次 A/P 之差，RMS 3.6°，最大 7.3° |
-| 横向滑移的随机部分（墙 B–D 每段 σ 6.3°） | gap、直线度 | 每 100 mm ±11 mm；直线度 4–13 mm |
-| 横向滑移的系统部分（随地点变化，8–32°） | gap、墙端误判 | 起点墙每 108 mm 滑出 32–44 mm |
-| 横移实际距离 = 指令的 0.7–1.8 倍 | gap 振荡 | 墙 B 上 5 ↔ 48 mm |
-| 侧探墙距噪声（X5：σ 2.8 mm） | 每段残余滑移的估计 | 54 mm 段 ±4°，108 mm 段 ±2° |
-| 原地转身平移（右转补偿后残余 (0, −40) mm；左转不补偿，±5 cm 不一致） | 角点位置 | 每个角约 4–5 cm |
-| S 的偏置 +9.5 mm（离群值 +26 mm） | 凸角前走距离 | 约 1–2 cm |
-| F 的标定残差（σ 5 mm） | 凹角后退距离 | 约 0.5 cm |
+| Odometry scale varies with location (and voltage): 0.96 vs 1.17 | Wall lengths, corner positions | Wall length −22 … +53%, corners 14–35 cm |
+| Single A/P error (X6: σ 1.5° between placements, ~3° too large when facing the wall) | Online angle | Difference of two A/Ps, RMS 3.6°, max 7.3° |
+| Random part of the lateral slip (walls B–D, σ 6.3° per interval) | Gap, straightness | ±11 mm per 100 mm; straightness 4–13 mm |
+| Systematic part of the lateral slip (location-dependent, 8–32°) | Gap, false wall ends | 32–44 mm per 108 mm on the start wall |
+| Actual strafe = 0.7–1.8 × the command | Gap oscillation | 5 ↔ 48 mm on wall B |
+| Side-probe wall-distance noise (X5: σ 2.8 mm) | Estimate of the per-interval residual slip | ±4° for 54 mm intervals, ±2° for 108 mm |
+| Translation from in-place turns (right turns: residual (0, −40) mm after compensation; left turns not compensated, inconsistent by ±5 cm) | Corner positions | About 4–5 cm per corner |
+| S bias +9.5 mm (outlier +26 mm) | Forward distance at a convex corner | About 1–2 cm |
+| F calibration residual (σ 5 mm) | Back-off distance at a concave corner | About 0.5 cm |
 
 ---
 
-## 数据与代码
+## Data and code
 
-| 内容 | 结果文件（`code/logs/`） |
+| Content | Result file (`code/logs/`) |
 |---|---|
-| 完整成功 | `x8_20261128_163441.csv`、`x8_20261128_220025.csv`（每个角一行）；`x8steps_` 同名（每一步一行）；`20261128_163441.csv`、`20261128_220025.csv`（50 Hz 帧日志） |
-| 失败尝试 | `x8steps_20261128_161113` / `183719` / `205751` / `210416` / `211643` / `214703.csv`，各有同名帧日志 |
-| 单角 run（11-27） | `x8_20261127_171709.csv`、`x8_20261127_231754.csv` |
-| 前探 F 标定 | `probe_20261127_165018.csv`、`probe_20261127_165353.csv` |
-| 横扫 S 标定 | `probe_20261128_155148.csv` |
-| 空地里程、横移、转身 | `x3odo_steps_20261128_172319.csv`、`x3odo_steps_x8_20261128_173245.csv`、`x3odo_steps_20261128_182844.csv`（后退）、`x3odo_left_20261128_181154.csv`、`x3odo_right_20261128_181523.csv`、`x3odo_turn_20261128_180604.csv` / `182149.csv` |
-| 墙 B 现场里程 | 帧日志 `20261128_222746`、`223627`、`223941`、`224248.csv`。尺量实际距离为 580 mm（9 次行走）和 650 / 600 / 550 mm（drift 6 / 12 / 20°），只记在本报告里 |
-| 起点墙边只直走 | 帧日志 `20261128_215357.csv`。尺量横向偏移为 70–75 mm / 约 480 mm |
+| Complete successes | `x8_20261128_163441.csv`, `x8_20261128_220025.csv` (one row per corner); `x8steps_` files of the same name (one row per step); `20261128_163441.csv`, `20261128_220025.csv` (50 Hz frame logs) |
+| Failed attempts | `x8steps_20261128_161113` / `183719` / `205751` / `210416` / `211643` / `214703.csv`, each with a frame log of the same name |
+| Single-corner runs (11-27) | `x8_20261127_171709.csv`, `x8_20261127_231754.csv` |
+| Front probe F calibration | `probe_20261127_165018.csv`, `probe_20261127_165353.csv` |
+| Sweep S calibration | `probe_20261128_155148.csv` |
+| Open-floor odometry, strafes, turns | `x3odo_steps_20261128_172319.csv`, `x3odo_steps_x8_20261128_173245.csv`, `x3odo_steps_20261128_182844.csv` (backward), `x3odo_left_20261128_181154.csv`, `x3odo_right_20261128_181523.csv`, `x3odo_turn_20261128_180604.csv` / `182149.csv` |
+| Odometry next to wall B | Frame logs `20261128_222746`, `223627`, `223941`, `224248.csv`. The ruler distances, 580 mm (9 walks) and 650 / 600 / 550 mm (drift 6 / 12 / 20°), are recorded only in this report |
+| Straight walking only, next to the start wall | Frame log `20261128_215357.csv`. Lateral offset measured with a ruler: 70–75 mm over about 480 mm |
 
-- 代码：
-  - `x8_follow.py`（`Follower`：主循环、`keep_gap`、`check_trend`、`concave`、`convex`、`find_end`）；
-  - `utils/robot.py`（`walk` 的横向前馈、`turn` 的 TURN_SHIFT、`strafe`、`wall_angle`、`sweep`，以及 ODO_SCALE、STRAFE_SCALE_L/R、SWEEP_BIAS 等常数）；
-  - `x3_odo.py`（里程、横移、转身标定）。
-- 本报告的分析与作图脚本在 `docs/experiments/scripts/x8/`：
-  - `recon.py`：航位推算和接触点；
-  - `fit.py`：拟合墙线、角点和误差；
-  - `data.py`：读取步骤日志、计算残余滑移和时间分配；
-  - `figs.py`、`tables.py`：生成图和表。
+- Code:
+  - `x8_follow.py` (`Follower`: main loop, `keep_gap`, `check_trend`, `concave`, `convex`, `find_end`);
+  - `utils/robot.py` (lateral feed-forward in `walk`, TURN_SHIFT in `turn`, `strafe`, `wall_angle`, `sweep`, and constants such as ODO_SCALE, STRAFE_SCALE_L/R, SWEEP_BIAS);
+  - `x3_odo.py` (odometry, strafe and turn calibration).
+- The analysis and plotting scripts for this report are in `docs/experiments/scripts/x8/`:
+  - `recon.py`: dead reckoning and contact points;
+  - `fit.py`: fits wall lines, corner points and errors;
+  - `data.py`: reads the step logs, computes residual slip and the time budget;
+  - `figs.py`, `tables.py`: generate the figures and tables.

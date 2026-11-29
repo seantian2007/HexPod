@@ -1,148 +1,148 @@
-# X6 与墙的夹角测量和对准：静止双点侧探（A/P）
+# X6 Measuring and aligning to the wall angle: standing two-point side probe (A/P)
 
-2026-11-25（主实验，热熔胶脚尖）；2026-11-28 补充零点标定（橡胶脚尖）· 原始数据见文末
+2026-11-25 (main experiment, hot-glue toes); 2026-11-28 additional zero-point calibration (rubber toes) · raw data listed at the end
 
-## 目的与核心结论
+## Purpose and core conclusions
 
-**目的。** 沿墙建图时，机器人需要知道自己和墙之间的夹角，才能对准墙、在转角后重新对齐，并把墙的方向写进地图。X6 要找到一种只用本体感知的测角方法，满足误差 ≤ 3°，并测出直线行走时机身相对于墙的横向漂移。
+**Purpose.** To map along a wall, the robot needs to know its angle to the wall so it can align with the wall, realign after a corner and write the wall direction into the map. X6 looks for a proprioception-only way to measure this angle with an error of ≤ 3°, and measures the lateral drift of the body relative to the wall during straight walking.
 
-**核心结论。**
+**Core conclusions.**
 
-1. **静止双点侧探（A/P）可以测角。** 机器人站着不动，左中腿 L2 先在 x = +60 mm 处、再在 x = −60 mm 处各探一次墙，得到两个墙距 g_A 和 g_P，夹角 θ = atan2(g_A − g_P, 120 mm) − θ₀。
-   - 机头离墙方向时（4 轮），误差在 −1.2 到 +0.8° 之间。
-   - 机头朝墙方向时（4 轮），系统性高估约 3°，误差在 −2.1 到 −4.2° 之间。
-2. **测一次、按陀螺闭环转一次即可对准。** 10/10 轮的残余偏角都在 ±3° 以内，RMS 1.4°，最大 2.6°。测角约 10 s，一次完整对准约 25 s。
-3. **零点 θ₀ 的不确定度约 1.5°。** 2026-11-28 在平直墙上平行摆放 3 次、每次测 4 轮，读数为 +0.3° ± 1.5°。同一次摆放内 σ 只有 0.5–1.0°，摆放之间的差异是主要误差来源。
-4. **「侧探 → 走 100 mm → 再侧探」的测角方法不可行。** 它比真值高估 11–15°。原因是行走时机身有横向平移，而陀螺看不到平移。
-5. **直线行走存在系统性横漂。** 不补偿时每走 100 mm 向离墙方向漂 +18.6° / +16.8°（热熔胶脚尖）。加一个反向的横向前馈 stick（17.7°）之后变为 −3.5° ± 3.1°（n = 8）。均值可以通过标定消掉，但 ±3° 的随机部分消不掉，必须靠沿墙时的周期性侧探来闭环修正。
+1. **A standing two-point side probe (A/P) measures the angle.** With the robot standing still, the left middle leg L2 probes the wall once at x = +60 mm and once at x = −60 mm, giving two wall distances g_A and g_P. The angle is θ = atan2(g_A − g_P, 120 mm) − θ₀.
+   - With the nose turned away from the wall (4 rounds), the error is between −1.2 and +0.8°.
+   - With the nose turned toward the wall (4 rounds), the angle is systematically overestimated by about 3°, with errors between −2.1 and −4.2°.
+2. **One measurement plus one gyro-closed turn is enough to align.** In 10/10 rounds the residual angle was within ±3°, RMS 1.4°, max 2.6°. A measurement takes about 10 s; a complete alignment about 25 s.
+3. **The zero point θ₀ is uncertain by about 1.5°.** On 2026-11-28 the robot was placed parallel to a flat wall 3 times and measured 4 rounds each time; the reading was +0.3° ± 1.5°. Within one placement σ is only 0.5–1.0°; the difference between placements is the main error source.
+4. **"Side probe → walk 100 mm → side probe again" does not work for measuring the angle.** It overestimates the true angle by 11–15°, because the body translates sideways while walking and the gyro cannot see translation.
+5. **Straight walking has a systematic sideways drift.** Without compensation the robot drifts away from the wall by +18.6° / +16.8° per 100 mm walked (hot-glue toes). With an opposing lateral feed-forward stick (17.7°) this becomes −3.5° ± 3.1° (n = 8). The mean can be calibrated out, but the ±3° random part cannot; it must be corrected in closed loop by periodic side probes during wall following.
 
-![表 1](figures/x6_table1_summary.png)
+![Table 1](figures/x6_table1_summary.png)
 
-*表 1. X6 结果汇总。误差 = 估计值 − 手摆角度。*
-
----
-
-## 1 方法
-
-### 1.1 测角原语 A/P
-
-![图 1](figures/x6_fig1_geometry.png)
-
-*图 1. 静止双点侧探的几何（俯视；为清楚起见夹角画成 14°）。墙在机器人左侧。θ > 0 表示机头朝离墙方向偏。*
-
-1. 其余五条腿站立不动，L2 执行两次侧探（侧探原语见 [X1–X5 §1](X1-X5_baseline.md#1-平台与通用方法)）。
-2. 每次侧探中，抬腿的同时把脚尖沿机身 x 方向平移 +60 mm（A）或 −60 mm（P），再沿机身 +y 方向以 20 mm/s 外伸，直到碰墙。
-3. 两次探测都用 gap = (ext − 20) / 0.89 换算墙距，记为 g_A 和 g_P。
-4. 夹角 θ = atan2(g_A − g_P, 120 mm) − θ₀。
-
-这样设计有三点好处：
-
-- 两次探测用的是同一条腿，墙距标定里的常数偏移在相减时抵消。
-- 机器人整个过程站着不动，机身平移不会进入测量。
-- 已用 IK 核对：x = ±60 mm、抬 50 mm、外伸 0–95 mm 的整条路径都在关节限位内。
-
-### 1.2 对准流程（每轮）
-
-1. 手摆起始角 θ_set ∈ {0, ±10°, ±20°}，L2 脚尖离墙约 20–30 mm。
-2. 用 A/P 测角，得到 θ̂。
-3. 按陀螺闭环原地转 −θ̂，转角容差 2°。
-4. 再测一次 A/P，读数就是对准后的残余偏角。
-5. 正侧探一次 → 保持陀螺航向直走 100 mm → 再侧探一次。横漂角 = atan2(墙距变化, 走过的距离)，正值表示离墙。
-
-**样本。**
-
-- 5 个起始角 × 2 轮 = 10 轮。
-- 其中 0° 的 2 轮用来确定 θ₀（−0.5°），其余 8 轮作为独立验证。
-- 另有 3 轮用的是「走路两点法」（§3），作为对照。
-
-**真值。** 起始角靠手摆，参照地面胶带。2026-11-28 的零点标定把机器人平行贴墙摆放，前后两端各用尺子量离墙距离。
+*Table 1. Summary of X6. Error = estimate − angle set by hand.*
 
 ---
 
-## 2 结果
+## 1 Method
 
-![图 2](figures/x6_fig2_accuracy.png)
+### 1.1 The A/P angle primitive
 
-*图 2. (a) A/P 估计值对手摆角度。空心点是用来定 θ₀ 的 0° 两轮，灰带为 ±3°。(b) 每轮的估计误差（蓝）和对准后的残余偏角（橙）。(c) 2026-11-28 的零点标定：平行摆放 3 次，每次 4 轮。圆点表示先探 A，方块表示先探 P；横线为每次摆放的均值。*
+![Figure 1](figures/x6_fig1_geometry.png)
 
-**测角精度。**
+*Figure 1. Geometry of the standing two-point side probe (top view; the angle is drawn as 14° for clarity). The wall is on the robot's left. θ > 0 means the nose is turned away from the wall.*
 
-- 机头离墙（+10°、+20°）时误差为 −1.2 到 +0.8°。
-- 机头朝墙（−10°、−20°）时误差为 −2.1 到 −4.2°，系统性高估约 3°。这 4 轮的前探 g_A 都是 −1.8 到 −3.1 mm，也就是脚尖一伸出就碰到墙，落在了 X5 墙距标定范围（0–60 mm）之外。
-- 2026-11-28 的 X8 起点有一次独立核对：A/P 读数 −14.3°，Sean 用尺子量得 12°，同样是朝墙方向偏大 2.3°。
+1. The other five legs stand still while L2 performs two side probes (for the side-probe primitive see [X1–X5 §1](X1-X5_baseline.md#1-platform-and-common-methods)).
+2. In each probe the toe shifts by +60 mm (A) or −60 mm (P) along the body x axis while lifting, then extends along the body +y axis at 20 mm/s until it touches the wall.
+3. Both probes convert ext to a wall distance with gap = (ext − 20) / 0.89, giving g_A and g_P.
+4. Angle θ = atan2(g_A − g_P, 120 mm) − θ₀.
 
-**对准残差。**
+The design has three advantages:
 
-- 10/10 轮都在 ±3° 以内，RMS 1.4°，最大 2.6°。
-- 残差的一部分来自 turn() 的 2° 容差：实际转角比估计值少 0.4–1.5°。
-- 第一次测角的误差会被第二次测量看到。如果残差超过 3°，流程会再补转一次（本实验中没有触发）。
+- Both probes use the same leg, so the constant offset of the distance calibration cancels in the difference.
+- The robot stands still throughout, so body translation does not enter the measurement.
+- Checked with the IK: the whole path at x = ±60 mm, 50 mm lift and 0–95 mm extension stays inside the joint limits.
 
-**零点与重复性**（图 2c）。
+### 1.2 Alignment procedure (per round)
 
-- 12 次读数的均值为 +0.3°，σ = 1.5°。
-- 同一次摆放内的 σ 为 0.97 / 0.62 / 0.54°；3 次摆放的均值分别为 +0.5 / +1.8 / −1.4°。
-- 先探 A 和先探 P 的均值相差约 1°（−0.2° 对 +0.8°）。
-- 每一轮两侧的 gap 都比上一轮增大 1–2 mm，说明探墙会把机身向外推一点，但 A、P 两侧对称，对角度影响不大。
-- 由此可见，单次测角的不确定度主要来自「机身相对墙的实际摆放」，而不是探测本身。当前 θ₀ 取 +0.3°（11-28，橡胶脚尖）；11-25 热熔胶脚尖时为 −0.5°。
+1. Set the start angle by hand, θ_set ∈ {0, ±10°, ±20°}, with the L2 toe about 20–30 mm from the wall.
+2. Measure the angle with A/P, giving θ̂.
+3. Turn in place by −θ̂ in closed loop on the gyro, with a 2° tolerance.
+4. Measure A/P again; this reading is the residual angle after alignment.
+5. One plain side probe → walk 100 mm holding the gyro heading → one more side probe. Drift angle = atan2(change in wall distance, distance walked); positive means away from the wall.
 
-**耗时。** 一次 A 或 P 侧探 3.2–6.7 s，A + P 约 10 s；加上转身和复测，一次完整对准约 25 s。
+**Sample.**
 
-## 3 行走中的横向漂移
+- 5 start angles × 2 rounds = 10 rounds.
+- The 2 rounds at 0° determine θ₀ (−0.5°); the other 8 rounds are independent validation.
+- 3 additional rounds use the "walking two-point method" (§3) as a comparison.
 
-![图 3](figures/x6_fig3_walk_drift.png)
-
-*图 3. (a) 「侧探 → 直走 100 mm → 再侧探」的测角结果（橙，3 轮）和同日的静止 A/P（蓝）。(b) 直走 100 mm 时的横漂角：不补偿（0° 两轮）和加 17.7° 横向前馈（另外 8 轮）。灰带为 ±3°。*
-
-- **走路两点法失败。** 摆 10° 时测得 21.8° 和 25.2°，摆 0° 时测得 13.5°。依次排除了以下可能：
-  - 每次探墙开始时 L2 关节都回到 (0, 30°, 105°)。
-  - 墙距公式的常数在相减时抵消。
-  - X5 中同一位置连探 5 次，ext 只差 1.2 mm。
-  - 行走时陀螺航向没有变化。
-
-  剩下的解释是机身在**平移**：用卷尺实测，走 300 mm 后离墙变远 8–9 cm（约 16°）。机身目测有倾斜（各脚尖的热熔胶厚度不一），每一步都向右滑一点。陀螺只测转动，测不到这种平移。
-- **横漂的大小与补偿效果。**
-  - 不补偿时为 +18.6° / +16.8°（每 100 mm 离墙远 31–35 mm）。
-  - 补偿方法是前进时叠加一个向墙方向的横向 stick，lx = −|ly|·tan(DRIFT_DEG)，DRIFT_DEG = 17.7°。航向仍由陀螺保持。
-  - 补偿后 8 轮为 −3.5° ± 3.1°，相当于每 100 mm 约 −6 ± 5 mm。扣除每轮对准残差后均值为 −3.9°，结论不变。
-  - 由此得到的含义：均值部分（系统性横漂）可以用前馈标定掉，但每 100 mm 仍有约 ±3°（±5 mm）的随机部分。所以沿墙时必须周期性地侧探、用墙距闭环（X8 的做法）。
+**Ground truth.** Start angles were set by hand against floor tape. For the 2026-11-28 zero-point calibration the robot was placed parallel to the wall and the distance to the wall was measured with a ruler at the front and rear ends.
 
 ---
 
-## 4 讨论
+## 2 Results
 
-### 4.1 仍存在的问题
+![Figure 2](figures/x6_fig2_accuracy.png)
 
-1. **朝墙方向高估约 3°。** 有两种可能的解释，目前分不开：
-   - g_A < 0 时超出了墙距标定范围（墙距接近 0 时，脚尖和墙的接触几何是非线性的）；
-   - 手摆角度本身有误差。
+*Figure 2. (a) A/P estimate against the angle set by hand. Open symbols are the two 0° rounds used to set θ₀; the grey band is ±3°. (b) Estimation error per round (blue) and residual angle after alignment (orange). (c) Zero-point calibration on 2026-11-28: 3 parallel placements, 4 rounds each. Circles: A probed first; squares: P probed first; horizontal lines: mean per placement.*
 
-   用量角器精确摆放，或者让朝墙时的探测从更远的墙距开始，就可以区分这两种解释。
-2. **零点随摆放变化 ±1.5°。** 同一面平直墙、同一套代码，不同摆放的均值相差 3.2°。可能的原因有：脚尖高度不一致造成机身倾斜、站姿下各腿的空程，以及墙面的局部不平。A/P 的基线只有 120 mm，1 mm 的 gap 误差就对应 0.48°。
-3. **基线短、量程窄。** 120 mm 基线把 ±2.8 mm 的墙距噪声放大成约 ±1.9° 的角度噪声（√2 × 2.8 / 120 rad）。另外，A/P 只在两个 gap 都 ≲ 50 mm 时可靠：脚尖平移 ±60 mm 后腿更直，比正侧探少约 8 mm 的有效量程。夹角 > 20° 时，后探 P 很容易超出量程。
-4. **横漂补偿只在一种条件下标定过。** 标定条件是 100 mm、满速前进、热熔胶脚尖。换成橡胶脚尖后，最优补偿值变成了约 12°；在 X8 场地的起点墙边甚至需要约 30°（见 [X8](X8_L_wall_following.md)）。所以这个前馈必须在线自适应。
-5. **原地转身也会平移机身。** 走路两点法实验中，转 13° 后墙距变了 29 mm。转身之后必须重新侧探，不能假设墙距不变。
+**Angle accuracy.**
 
-### 4.2 误差来源
+- Nose away from the wall (+10°, +20°): errors from −1.2 to +0.8°.
+- Nose toward the wall (−10°, −20°): errors from −2.1 to −4.2°, a systematic overestimate of about 3°. In all 4 of these rounds the front probe gave g_A between −1.8 and −3.1 mm, i.e. the toe touched the wall as soon as it extended, outside the range of the X5 wall-distance calibration (0–60 mm).
+- An independent check at the start of X8 on 2026-11-28: A/P read −14.3° and Sean measured 12° with a ruler, again too large by 2.3° toward the wall.
 
-| 来源 | 对哪个量 | 量级 |
+**Alignment residual.**
+
+- All 10/10 rounds within ±3°, RMS 1.4°, max 2.6°.
+- Part of the residual comes from the 2° tolerance of turn(): the actual turn fell short of the estimate by 0.4–1.5°.
+- An error in the first measurement is seen by the second. If the residual exceeds 3°, the procedure adds one more turn (this never triggered in this experiment).
+
+**Zero point and repeatability** (Figure 2c).
+
+- The mean of the 12 readings is +0.3°, σ = 1.5°.
+- σ within a placement is 0.97 / 0.62 / 0.54°; the means of the 3 placements are +0.5 / +1.8 / −1.4°.
+- The means with A first and with P first differ by about 1° (−0.2° vs +0.8°).
+- In every round both gaps were 1–2 mm larger than in the previous round, so probing pushes the body outward a little, but symmetrically on A and P, so the effect on the angle is small.
+- Hence the uncertainty of a single angle measurement comes mainly from how the body actually sits relative to the wall, not from the probe itself. θ₀ is currently +0.3° (11-28, rubber toes); it was −0.5° with the hot-glue toes on 11-25.
+
+**Time.** One A or P probe takes 3.2–6.7 s and A + P about 10 s; with the turn and the re-measurement, a complete alignment takes about 25 s.
+
+## 3 Lateral drift while walking
+
+![Figure 3](figures/x6_fig3_walk_drift.png)
+
+*Figure 3. (a) Angle measured by "side probe → walk 100 mm straight → side probe again" (orange, 3 rounds) and the standing A/P of the same day (blue). (b) Drift angle over a 100 mm straight walk: uncompensated (the two 0° rounds) and with a 17.7° lateral feed-forward (the other 8 rounds). The grey band is ±3°.*
+
+- **The walking two-point method fails.** With the robot set at 10° it measured 21.8° and 25.2°; set at 0° it measured 13.5°. The following causes were ruled out one by one:
+  - At the start of every probe the L2 joints return to (0, 30°, 105°).
+  - The constant in the wall-distance formula cancels in the difference.
+  - In X5, five probes at the same spot differed in ext by only 1.2 mm.
+  - The gyro heading did not change during the walk.
+
+  The remaining explanation is that the body **translates**: measured with a tape, the robot was 8–9 cm farther from the wall after walking 300 mm (about 16°). The body visibly tilts (the hot glue on the toes has uneven thickness) and slides a little to the right at every step. The gyro measures rotation only and cannot see this translation.
+- **Size of the drift and effect of compensation.**
+  - Uncompensated: +18.6° / +16.8° (31–35 mm farther from the wall per 100 mm).
+  - Compensation: while walking forward, add a lateral stick toward the wall, lx = −|ly|·tan(DRIFT_DEG), DRIFT_DEG = 17.7°. The heading is still held by the gyro.
+  - With compensation, 8 rounds give −3.5° ± 3.1°, about −6 ± 5 mm per 100 mm. Subtracting the alignment residual of each round gives a mean of −3.9°; the conclusion does not change.
+  - Implication: the mean (systematic drift) can be calibrated out with the feed-forward, but a random part of about ±3° (±5 mm) per 100 mm remains. Wall following therefore needs periodic side probes and a closed loop on the wall distance (as done in X8).
+
+---
+
+## 4 Discussion
+
+### 4.1 Open problems
+
+1. **Overestimate of about 3° toward the wall.** Two explanations cannot yet be separated:
+   - g_A < 0 lies outside the range of the wall-distance calibration (near zero distance the toe–wall contact geometry is non-linear);
+   - the hand-set angle itself is in error.
+
+   Setting the angle precisely with a protractor, or starting the probe from a larger wall distance when facing the wall, would separate the two.
+2. **The zero point varies by ±1.5° with placement.** With the same flat wall and the same code, the means of different placements differ by 3.2°. Possible causes are body tilt from unequal toe heights, backlash in each leg in stance, and local unevenness of the wall. The A/P baseline is only 120 mm, so 1 mm of gap error corresponds to 0.48°.
+3. **Short baseline, narrow range.** The 120 mm baseline amplifies ±2.8 mm of wall-distance noise into about ±1.9° of angle noise (√2 × 2.8 / 120 rad). A/P is also reliable only when both gaps are ≲ 50 mm: after the ±60 mm toe shift the leg is straighter and has about 8 mm less effective range than the plain side probe. At angles > 20° the rear probe P easily runs out of range.
+4. **The drift compensation was calibrated under one condition only.** The calibration used 100 mm walks at full speed with hot-glue toes. With rubber toes the best value became about 12°, and next to the start wall of the X8 course about 30° was needed (see [X8](X8_L_wall_following.md)). The feed-forward must therefore adapt online.
+5. **In-place turns also translate the body.** In the walking two-point experiment a 13° turn changed the wall distance by 29 mm. After a turn the robot must probe again rather than assume the wall distance is unchanged.
+
+### 4.2 Error sources
+
+| Source | Affects | Magnitude |
 |---|---|---|
-| 单次侧探墙距噪声（X5：σ 2.8 mm） | θ̂ | ≈ ±1.9° |
-| 机身摆放 / 站姿差异 | θ₀ | 摆放间 ±1.5° |
-| 墙距标定在 g < 0 时外推 | θ̂（朝墙时） | ≈ +3° |
-| turn() 的 2° 容差、转身后的过冲或欠转 | 对准残差 | 0.4–1.5° |
-| 探墙时把机身推开（两侧对称） | g_A、g_P | 每轮 +1–2 mm |
-| 脚尖不等高导致机身倾斜，每步支撑相都打滑 | 行走横漂 | 系统性约 17°，随机约 ±3° / 100 mm |
+| Wall-distance noise of a single side probe (X5: σ 2.8 mm) | θ̂ | ≈ ±1.9° |
+| Body placement / stance differences | θ₀ | ±1.5° between placements |
+| Extrapolating the wall-distance calibration for g < 0 | θ̂ (facing the wall) | ≈ +3° |
+| 2° tolerance of turn(); overshoot or undershoot of the turn | Alignment residual | 0.4–1.5° |
+| Probing pushes the body away (symmetric on both sides) | g_A, g_P | +1–2 mm per round |
+| Unequal toe heights tilt the body; slip in every stance phase | Walking drift | Systematic ≈ 17°, random ≈ ±3° / 100 mm |
 
 ---
 
-## 数据与代码
+## Data and code
 
-| 内容 | 结果文件（`code/logs/`） |
+| Content | Result file (`code/logs/`) |
 |---|---|
-| 静止 A/P，0° | `x6_20261125_180043.csv` |
-| 静止 A/P，+10° / −10° / +20° / −20° | `x6_20261125_180532.csv` / `180747` / `181005` / `181213` |
-| 走路两点法（对照） | `x6_20261125_173625.csv`、`x6_20261125_174232.csv` |
-| 零点标定（11-28） | `apcal_20261128_213728.csv` |
+| Standing A/P, 0° | `x6_20261125_180043.csv` |
+| Standing A/P, +10° / −10° / +20° / −20° | `x6_20261125_180532.csv` / `180747` / `181005` / `181213` |
+| Walking two-point method (comparison) | `x6_20261125_173625.csv`, `x6_20261125_174232.csv` |
+| Zero-point calibration (11-28) | `apcal_20261128_213728.csv` |
 
-- 每个 `x6_*.csv` 和 `apcal_*.csv` 都有同名（去掉前缀）的 50 Hz 帧日志。
-- 代码：`utils/robot.py` 中的 `wall_angle()`（A/P、θ₀ = `ANGLE_ZERO`）和 `walk()`（`DRIFT_DEG` 横向前馈）；固件 `Q` 命令的 side A / P；实验脚本 `x6_parallel.py`、`ap_cal.py`。
+- Every `x6_*.csv` and `apcal_*.csv` has a 50 Hz frame log of the same name (without the prefix).
+- Code: `wall_angle()` (A/P, θ₀ = `ANGLE_ZERO`) and `walk()` (`DRIFT_DEG` lateral feed-forward) in `utils/robot.py`; sides A / P of the firmware `Q` command; experiment scripts `x6_parallel.py`, `ap_cal.py`.

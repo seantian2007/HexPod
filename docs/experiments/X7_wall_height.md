@@ -1,136 +1,136 @@
-# X7 墙高分档：逐级抬高的静止侧探
+# X7 Wall height classes: standing side probes at rising heights
 
-2026-11-25（两点标定，机身不平移）；2026-11-27（三点标定，高探时机身右移 30 mm）· 原始数据见文末
+2026-11-25 (two-point calibration, no body shift); 2026-11-27 (three-point calibration, body shifted 30 mm to the right for high probes) · raw data listed at the end
 
-## 目的与核心结论
+## Purpose and core conclusions
 
-**目的。** 建图时需要区分两类障碍：一类是挡路的墙，另一类是能跨过或抬腿越过的矮障碍。X7 用侧探原语（probe L）测墙的高度。不需要连续读数，只要回答「墙顶落在哪个高度区间」。
+**Purpose.** Mapping needs to tell two kinds of obstacle apart: walls that block the way, and low obstacles that the robot can step over or clear by lifting a leg. X7 measures wall height with the side-probe primitive (probe L). A continuous reading is not needed; the question is only "in which height band does the top of the wall lie?"
 
-**核心结论。**
+**Core conclusions.**
 
-1. **分档测高可靠。** 按真实脚尖高度 15 / 30 / 45 / 60 / 80 / 100 / 120 mm 由低到高逐级侧探，第一次没碰到墙就停下，报告墙顶所在区间 [lo, hi)。验证共 12 轮，全部判对、0 次判错：无墙 1 轮；20、55、80 mm 墙各 3 轮；100 mm 盒 2 轮。另有 1 轮墙离得太远、高处够不着，程序正确地给出了「无答案」，没有误报。
-2. **抬起的腿会下垂，而且高度越低下垂越多。** 指令高度减真实高度：20 mm 处为 22.5 mm，55 mm 处为 7.5 mm，100 mm 处为 5 mm。所以不能用固定偏移，指令高度要按三点分段线性标定 lift_for(h) 来查。
-3. **高探的做法是让机身先右移 30 mm。** 指令抬高超过 60 mm 时，femur 达到 75° 限位，脚尖没法再竖直上抬。这时先用机身 IK 把机身平移 30 mm（六只脚都不动），探完再移回来，不需要放宽任何关节限位。已实测标定到 100 mm；档位上到 120 mm（靠外推标定）；固件允许的指令上限为 150 mm（外推约 148 mm，未验证）。
-4. **可答的墙距随高度收窄。** h ≤ 50 mm 时墙距 0–73 mm 都能答；h 为 60–100 mm 时约 0–45 mm；h = 120 mm 时只剩 10–43 mm。程序用上一次碰墙时的 ext 判断下一档还够不够得着墙，够不着就不探，避免把「够不着墙」误判成「越过了墙顶」。
-5. **代价。** 七档全探约 51 s。一次低探 4.6–6.3 s，一次需要机身平移的高探 8.2–10.2 s。
+1. **Height classification is reliable.** The robot side-probes at real toe heights of 15 / 30 / 45 / 60 / 80 / 100 / 120 mm from low to high, stops at the first probe that misses the wall, and reports the band [lo, hi) containing the wall top. In 12 validation rounds all answers were correct, with 0 misclassifications: no wall 1 round; 20, 55 and 80 mm walls 3 rounds each; a 100 mm box 2 rounds. In 1 further round the wall was too far away to reach at the higher levels, and the program correctly returned "no answer" instead of a false result.
+2. **A lifted leg sags, and the sag is larger at lower heights.** Commanded minus real height is 22.5 mm at 20 mm, 7.5 mm at 55 mm and 5 mm at 100 mm. A fixed offset does not work; the command is looked up from a three-point piecewise-linear calibration lift_for(h).
+3. **For high probes the body first shifts 30 mm to the right.** Above a commanded lift of 60 mm the femur reaches its 75° limit and the toe can no longer rise vertically. The body is then translated 30 mm with the body IK (all six feet stay in place), and moved back after the probe, so no joint limit has to be relaxed. Calibrated with measurements up to 100 mm; the levels go up to 120 mm (calibration extrapolated); the firmware allows commands up to 150 mm (about 148 mm by extrapolation, not verified).
+4. **The range of answerable wall distances narrows with height.** For h ≤ 50 mm, wall distances 0–73 mm can be answered; for h of 60–100 mm about 0–45 mm; at h = 120 mm only 10–43 mm. The program uses the ext of the previous contact to decide whether the next level can still reach the wall, and skips it if not, so that "cannot reach the wall" is not mistaken for "cleared the wall top".
+5. **Cost.** Probing all seven levels takes about 51 s. A low probe takes 4.6–6.3 s; a high probe with the body shift 8.2–10.2 s.
 
-![表 1](figures/x7_table1_summary.png)
+![Table 1](figures/x7_table1_summary.png)
 
-*表 1. X7 结果汇总。*
-
----
-
-## 1 方法
-
-### 1.1 单次侧探
-
-沿用 X5 的侧探原语（[X1–X5 §1](X1-X5_baseline.md#1-平台与通用方法)），流程如下：
-
-1. 腿 L2 抬到指令高度 lift，再以 20 mm/s 向左外伸。
-2. 外伸开始后前 10 帧的平均总电流作为基线；电流连续 2 帧超过「基线 + 150 mA」即判为碰墙。
-3. 伸到当前高度允许的最大外伸量仍未触发，就判为「这个高度没有墙」。
-
-抬得越高，有两处需要额外处理：
-
-- **抬到约 55 mm 以上。** femur 到达 75° 限位，脚尖不能再竖直上抬，必须边抬边外伸。固件里有一张最小外伸表 ext_min(z)，由 IK 计算得到，并留了 5 mm 余量。
-- **指令 lift > 60 mm。** 先用机身 IK 把机身向右平移 30 mm（30 mm/s，1 s，六只脚都不动），再抬腿、外伸、收回、落脚，最后把机身移回原位。平移后 L2 的 coxa 离脚尖远了 30 mm，相当于站得离墙更远，脚尖就能抬得更高。ext 和 gap 仍然按原站姿计算，含义不变。五条支撑腿和探测腿的整条路径都用 IK 核对过。低探时机身不平移，因为平移后腿更直，碰墙时的电流变化更小（见 X6）。
-
-### 1.2 分档与标定
-
-- **分档**（`robot.wall_height`）。
-  - 按真实高度 h ∈ {15, 30, 45, 60, 80, 100, 120} mm 由低到高逐级侧探，指令高度为 lift_for(h)。
-  - 碰到墙就记 lo = h，第一次没碰到就记 hi = h 并停止。墙顶位于 [lo, hi) 之间。
-  - lo = 0 表示最低一档也没碰到（无墙或墙矮于 15 mm）；hi 为空表示比最高一档还高。
-- **下垂标定**（`--raw` 模式）。
-  - 用已知高度的墙（20 mm、55 mm、100 mm），把指令 lift 以 5–10 mm 为步长扫一遍。
-  - 取「最后一次碰到」和「第一次越过」的中点，作为这个墙高对应的指令。
-  - 三个点之间分段线性插值，两端按端段斜率外推。
-  - 分辨率为扫描步长的一半：±2.5 mm（20、55 mm）和 ±5 mm（100 mm）。
-- **够不着就不探**（`can_reach`）。
-  - 高处没碰到墙，可能是越过了墙顶，也可能只是伸不到墙。单看电流，这两种情况无法区分（图 4）。
-  - 所以每探下一档之前，先拿上一次碰墙时的 ext 加 5 mm（同一面墙每升一档，ext 平均增大 3.7 mm，见 §2.3），与该高度的外伸窗口 [ext_min + 8, ext_max − 1] 比较。
-  - 落在窗口外就不探，并输出 limit = h，即「这一档及以上无答案」。
-
-**样本。** 验证用的轮次如下：
-
-- 11-25，两点标定（机身不平移）：无墙 1 轮；20、55、80 mm 墙各 3 轮。当时最高一档为 60 mm。
-- 11-27，三点标定加机身平移：100 mm 盒 3 轮。
-
-所有轮次中，L2 脚尖离墙约 25 mm，只有一轮约 43 mm。下垂标定的扫描数据单独记录，不计入验证。
+*Table 1. Summary of X7.*
 
 ---
 
-## 2 结果
+## 1 Method
 
-### 2.1 腿的下垂
+### 1.1 A single side probe
 
-![图 1](figures/x7_fig1_sag.png)
+The X5 side-probe primitive is reused ([X1–X5 §1](X1-X5_baseline.md#1-platform-and-common-methods)):
 
-*图 1. (a) 下垂标定的原始扫描。每个点是一次侧探：实心表示碰到墙，空心表示越过墙。橙色菱形为标定点（碰到与越过的中点），橙线为 lift_for(h)，灰线为「无下垂」。100 mm 的数据是在机身右移状态下测的。(b) 各高度的下垂量，误差为扫描分辨率的一半。*
+1. Leg L2 lifts to the commanded height lift, then extends to the left at 20 mm/s.
+2. The mean total current over the first 10 frames of the extension is the baseline; two consecutive frames above "baseline + 150 mA" count as contact.
+3. If the leg reaches the largest extension allowed at the current height without a trigger, the result is "no wall at this height".
 
-- 下垂量随高度单调减小：22.5 → 7.5 → 5 mm。用固定偏移 22.5 mm 时，20 mm 墙判对了，但 55 mm 墙会被判低一档。如果用前两点线性外推，100 mm 只需要指令约 88，而实测需要 100–110。
-- 两个可能的原因（都没有用实验证实）：
-  - 腿抬高、外伸以后，重力对 femur 和 tibia 的力臂变了，舵机回差翻转的方向也跟着变了；
-  - 100 mm 这个点是在机身右移后测的，腿的姿态本来就不同。
+Higher lifts need two additional measures:
 
-### 2.2 分档验证
+- **Lifts above about 55 mm.** The femur reaches its 75° limit and the toe can no longer rise vertically; it must extend while it rises. The firmware holds a minimum-extension table ext_min(z), computed from the IK with a 5 mm margin.
+- **Commanded lift > 60 mm.** The body is first translated 30 mm to the right with the body IK (30 mm/s, 1 s, all six feet stay in place); then the leg lifts, extends, retracts and sets down, and finally the body moves back. After the shift the L2 coxa is 30 mm farther from its toe, which is like standing farther from the wall, so the toe can rise higher. ext and gap are still computed in the original stance and keep their meaning. The whole path of the five stance legs and of the probing leg was checked with the IK. Low probes do not shift the body, because after the shift the leg is straighter and contact changes the current less (see X6).
 
-![图 2](figures/x7_fig2_validation.png)
+### 1.2 Levels and calibration
 
-*图 2. 每根条是一轮的输出区间 [lo, hi)，黑线为真实高度。80 mm 那组是 11-25 测的，当时最高一档为 60 mm，所以输出「≥ 60」（箭头）。橙色条为拒答轮：碰到 80 mm 一档之后，100 mm 一档已经够不着墙，所以不再探。*
+- **Levels** (`robot.wall_height`).
+  - Probe at real heights h ∈ {15, 30, 45, 60, 80, 100, 120} mm from low to high, with commanded height lift_for(h).
+  - Each contact sets lo = h; the first miss sets hi = h and stops. The wall top lies in [lo, hi).
+  - lo = 0 means even the lowest level missed (no wall, or a wall below 15 mm); an empty hi means the wall is taller than the highest level.
+- **Sag calibration** (`--raw` mode).
+  - Against walls of known height (20 mm, 55 mm, 100 mm), sweep the commanded lift in steps of 5–10 mm.
+  - The midpoint between "last contact" and "first clear" is the command for that wall height.
+  - Interpolate piecewise-linearly between the three points; extrapolate at both ends with the slope of the end segment.
+  - The resolution is half the sweep step: ±2.5 mm (20, 55 mm) and ±5 mm (100 mm).
+- **Skip what cannot be reached** (`can_reach`).
+  - A miss at a high level can mean that the toe cleared the wall top, or only that it could not reach the wall. From the current alone the two cases are indistinguishable (Figure 4).
+  - Before each next level, the ext of the previous contact plus 5 mm (on the same wall, ext grows by 3.7 mm per level on average, see §2.3) is compared with the extension window of that height, [ext_min + 8, ext_max − 1].
+  - If it falls outside the window, the level is not probed and the output is limit = h, i.e. "no answer at this level and above".
 
-- 12/12 轮的输出区间都包含真实高度，0 次判错。
-- 拒答轮发生在墙离得较远时（约 43 mm）。lift 80 时 ext 已到 68 mm，而 lift 100 的最大外伸只有 71 mm，所以 can_reach 判定不探。改用 can_reach 之前，同样的情形（x7_20261125_191318 第 3 轮）会被误报成「墙顶在 [80, 90)」。
+**Sample.** The validation rounds are:
 
-### 2.3 可答范围与 ext 漂移
+- 11-25, two-point calibration (no body shift): no wall 1 round; 20, 55 and 80 mm walls 3 rounds each. The highest level at the time was 60 mm.
+- 11-27, three-point calibration with the body shift: 100 mm box, 3 rounds.
 
-![图 3](figures/x7_fig3_reach_creep.png)
-
-*图 3. (a) 不同脚尖高度下能给出答案的墙距范围，由固件的外伸窗口 ext_min / ext_max 加上程序余量换算而来。h ≈ 51 mm 处开始机身右移，量程从 73 mm 骤降到约 45 mm。灰底部分为外推区。(b) 同一面墙逐档升高时，碰墙 ext 相对 15 mm 档的变化（每条线为一轮）。*
-
-- 机身右移换来了高度，代价是量程：h > 51 mm 后，墙距上限从 73 mm 降到约 45 mm；h > 100 mm 后，墙距下限也开始升高（墙太近时脚尖还没抬到位就会碰墙）。
-- **ext 随高度漂移。** 同一面墙每升高一档，碰墙 ext 平均增大 3.7 mm（每档 2.1–5.5 mm）。在 100 mm 盒的轮次中，30 mm 档的 ext 反而比 15 mm 档小 1–4 mm，所以漂移也不是单调的。
-
-### 2.4 一次高探的信号
-
-![图 4](figures/x7_fig4_high_probe.png)
-
-*图 4. x7_20261127_151045 第 3 轮的最后两次高探（h = 100 mm 碰墙；h = 120 mm 未碰墙）。上：总电流（每 0.1 s 取最大值），红线为判定阈值。下：ext。蓝底为外伸段。*
-
-- 外伸段的基线约 0.69 A，碰墙只让电流升高约 150 mA，刚好越过阈值。电流的大峰（1.0–1.25 A）出现在机身平移和收回时，所以碰墙判定只能在外伸段内进行，并且要用这一段自己的基线。固件就是这样实现的。
-- h = 120 mm 时脚尖一直伸到 68 mm 的外伸上限，电流始终低于阈值。在这张图上，它和「墙在 70 mm 以外、够不着」看起来完全一样，这正是需要 can_reach 的原因。
+In all rounds the L2 toe was about 25 mm from the wall, except one round at about 43 mm. The sweep data of the sag calibration are recorded separately and not counted in the validation.
 
 ---
 
-## 3 讨论
+## 2 Results
 
-### 3.1 仍存在的问题
+### 2.1 Leg sag
 
-1. **样本少，边界附近未测。** 每种墙高只测了 2–3 轮，而且都在约 25 mm 这一个墙距下。所有墙高都不在档位边界上。真实高度靠近档位边界时（例如 58 mm），±2.5–5 mm 的标定分辨率可能导致判错档。
-2. **100 mm 以上靠外推。** 120 mm 一档和指令 150 mm 都没有用实物墙标定过。高处的下垂是否继续减小，目前不知道。
-3. **下垂的原因没查清。** 换脚尖、换电池（电压影响舵机保持力），或者改站姿以后，lift_for 可能都要重标。用 `--raw` 扫一遍大约 3 min。
-4. **ext 漂移的原因不明。** 可能是腿越高、刚度越低，被墙推弯得越多；也可能是接触点在脚尖上的位置变了；还可能每次探墙都把机身推开 1–2 mm（X6 的零点标定中观察到过这一现象）。目前 can_reach 只按经验值 +5 mm 处理。如果以后要用高处的 ext 来算墙距，需要先把这个漂移弄清楚。
-5. **耗时长。** 七档全探约 51 s。建图时大多数情况只需要回答一个问题，例如「是不是矮于 60 mm、能不能跨过去」，所以应该只探相关的一两档。
+![Figure 1](figures/x7_fig1_sag.png)
 
-### 3.2 误差来源
+*Figure 1. (a) Raw sweeps of the sag calibration. Each point is one side probe: filled = touched the wall, open = cleared the wall. Orange diamonds are the calibration points (midpoint between touch and clear); the orange line is lift_for(h); the grey line is "no sag". The 100 mm data were taken with the body shifted to the right. (b) Sag at each height; error bars are half the sweep resolution.*
 
-| 来源 | 影响 | 量级 |
+- The sag decreases monotonically with height: 22.5 → 7.5 → 5 mm. A fixed 22.5 mm offset classifies the 20 mm wall correctly but puts the 55 mm wall one level too low. Linear extrapolation from the first two points would predict a command of about 88 for 100 mm; the measurement needs 100–110.
+- Two possible causes (neither confirmed by experiment):
+  - after the leg lifts and extends, the gravity lever arms on the femur and tibia change, and so does the direction in which the servo backlash flips;
+  - the 100 mm point was measured with the body shifted to the right, so the leg pose is different to begin with.
+
+### 2.2 Classification validation
+
+![Figure 2](figures/x7_fig2_validation.png)
+
+*Figure 2. Each bar is the output band [lo, hi) of one round; black lines are the true heights. The 80 mm group was measured on 11-25, when the highest level was 60 mm, so the output is "≥ 60" (arrow). The orange bar is the refused round: after touching at the 80 mm level, the 100 mm level could no longer reach the wall, so it was not probed.*
+
+- In 12/12 rounds the output band contains the true height, with 0 misclassifications.
+- The refused round happened with the wall farther away (about 43 mm). At lift 80 ext was already 68 mm, while the largest extension at lift 100 is only 71 mm, so can_reach decided not to probe. Before can_reach was introduced, the same situation (x7_20261125_191318, round 3) was falsely reported as "wall top in [80, 90)".
+
+### 2.3 Answerable range and ext creep
+
+![Figure 3](figures/x7_fig3_reach_creep.png)
+
+*Figure 3. (a) Range of wall distances that can be answered at each toe height, converted from the firmware extension window ext_min / ext_max plus the program margins. The body shift starts at h ≈ 51 mm and the range drops from 73 mm to about 45 mm. The grey region is extrapolated. (b) Change of the contact ext relative to the 15 mm level as the same wall is probed at rising levels (one line per round).*
+
+- The body shift buys height at the cost of range: for h > 51 mm the upper limit of the wall distance falls from 73 mm to about 45 mm; for h > 100 mm the lower limit also rises (if the wall is too close, the toe touches it before reaching its height).
+- **ext creeps with height.** On the same wall the contact ext grows by 3.7 mm per level on average (2.1–5.5 mm per level). In the 100 mm box rounds, the ext at the 30 mm level was 1–4 mm smaller than at 15 mm, so the creep is not monotonic either.
+
+### 2.4 Signal of a high probe
+
+![Figure 4](figures/x7_fig4_high_probe.png)
+
+*Figure 4. The last two high probes of x7_20261127_151045 round 3 (h = 100 mm touched; h = 120 mm did not). Top: total current (maximum per 0.1 s); the red line is the detection threshold. Bottom: ext. Blue shading marks the extension phase.*
+
+- The baseline during extension is about 0.69 A, and contact raises the current by only about 150 mA, just above the threshold. The large current peaks (1.0–1.25 A) occur during the body shift and the retraction, so contact detection must be restricted to the extension phase and use that phase's own baseline. The firmware does exactly this.
+- At h = 120 mm the toe extends all the way to the 68 mm limit and the current stays below the threshold. In this plot that looks exactly like "the wall is beyond 70 mm and out of reach", which is why can_reach is needed.
+
+---
+
+## 3 Discussion
+
+### 3.1 Open problems
+
+1. **Few samples, nothing tested near the band edges.** Each wall height was tested in only 2–3 rounds, all at a wall distance of about 25 mm. None of the wall heights lies on a level boundary. When the real height is close to a boundary (e.g. 58 mm), the ±2.5–5 mm calibration resolution may put it in the wrong band.
+2. **Above 100 mm everything is extrapolated.** Neither the 120 mm level nor the 150 mm command has been calibrated against a real wall. Whether the sag keeps decreasing at greater heights is unknown.
+3. **The cause of the sag is not understood.** A different toe, a different battery (voltage affects the servo holding force) or a different stance may each require recalibrating lift_for. A `--raw` sweep takes about 3 min.
+4. **The cause of the ext creep is unknown.** The leg may be less stiff the higher it is and be bent more by the wall; the contact point on the toe may move; or each probe may push the body away by 1–2 mm (observed in the X6 zero-point calibration). can_reach currently handles it only with the empirical +5 mm. If the ext at height is ever used to compute wall distances, the creep has to be understood first.
+5. **Slow.** Probing all seven levels takes about 51 s. Most mapping situations need only one answer, e.g. "is it lower than 60 mm, can the robot step over it?", so only the one or two relevant levels should be probed.
+
+### 3.2 Error sources
+
+| Source | Effect | Magnitude |
 |---|---|---|
-| 抬起的腿在重力下下垂（舵机回差翻转、腿的柔性） | 实际脚尖高度低于指令 | 5–22.5 mm，依高度而变 |
-| 标定扫描的步长 | 档位边界的不确定度 | ±2.5 mm（≤ 55 mm），±5 mm（100 mm） |
-| 高探时外伸量变小 | 墙稍远就够不着，只能拒答 | h ≥ 60 mm 时墙距需 ≲ 45 mm |
-| 机身平移的反复性 | 平移前后站姿可能有微小差异 | 未量化 |
-| 碰墙信号弱（升幅约 150 mA，正好在阈值附近） | 漏判时，「碰到了」会被当成「越过墙顶」 | 未观察到漏判；空载升幅 ≤ 108 mA（X5） |
+| A lifted leg sags under gravity (servo backlash flips, leg compliance) | Real toe height below the command | 5–22.5 mm, depending on height |
+| Step size of the calibration sweep | Uncertainty of the level boundaries | ±2.5 mm (≤ 55 mm), ±5 mm (100 mm) |
+| Smaller extension range for high probes | A slightly distant wall cannot be reached, only a refusal is possible | For h ≥ 60 mm the wall distance must be ≲ 45 mm |
+| Repeatability of the body shift | Small stance differences before and after the shift | Not quantified |
+| Weak contact signal (rise about 150 mA, right at the threshold) | A missed contact would be read as "cleared the wall top" | No misses observed; free-air rise ≤ 108 mA (X5) |
 
 ---
 
-## 数据与代码
+## Data and code
 
-| 内容 | 结果文件（`code/logs/`） |
+| Content | Result file (`code/logs/`) |
 |---|---|
-| 下垂标定 `--raw`：20 mm / 55 mm / 100 mm 盒 | `x7_20261125_184201.csv` / `x7_20261125_184909.csv` / `x7_20261125_191318.csv`（第 1–2 轮；第 3 轮为够不着的反例） |
-| 验证：无墙 / 20 / 55 / 80 mm | `x7_20261125_183624.csv` / `185414` / `185228` / `185600` |
-| 验证：100 mm 盒（机身右移） | `x7_20261127_151045.csv`（帧日志 `20261127_151045.csv`，即图 4） |
-| 标定完成前的调试轮（不计入） | `x7_20261125_183744.csv`、`184521`、`184644`、`192149` |
+| Sag calibration `--raw`: 20 mm / 55 mm / 100 mm box | `x7_20261125_184201.csv` / `x7_20261125_184909.csv` / `x7_20261125_191318.csv` (rounds 1–2; round 3 is the out-of-reach counterexample) |
+| Validation: no wall / 20 / 55 / 80 mm | `x7_20261125_183624.csv` / `185414` / `185228` / `185600` |
+| Validation: 100 mm box (body shifted right) | `x7_20261127_151045.csv` (frame log `20261127_151045.csv`, i.e. Figure 4) |
+| Debugging rounds before the calibration was finished (not counted) | `x7_20261125_183744.csv`, `184521`, `184644`, `192149` |
 
-- 代码：`utils/robot.py` 中的 `HEIGHTS`、`HEIGHT_CAL`、`lift_for()`、`probe_reach()`、`can_reach()`、`wall_height()`；固件 `Q` 命令 side L 的高探分支（`PROBE_SHIFT` = 30 mm，`PROBE_SEMIN/SEMAX` 外伸表）；实验脚本 `x7_height.py`（`--raw` 为原始指令扫描，`--all` 为每档都探）。
+- Code: `HEIGHTS`, `HEIGHT_CAL`, `lift_for()`, `probe_reach()`, `can_reach()` and `wall_height()` in `utils/robot.py`; the high-probe branch of side L in the firmware `Q` command (`PROBE_SHIFT` = 30 mm, extension tables `PROBE_SEMIN/SEMAX`); experiment script `x7_height.py` (`--raw` for the raw command sweep, `--all` to probe every level).
