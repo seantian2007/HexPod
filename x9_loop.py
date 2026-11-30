@@ -59,8 +59,11 @@ ENTER_PAST = 100.0      # mm: by dead reckoning L2 is this far beside the new wa
                         # 40 mm), so the new wall starts that much further ahead, and strafing before
                         # it starts drives L2's leg into the corner (X9 sim n1, wall I)
 ENTER_STRAFE = 120.0    # mm: strafe at most this far in before walking on again (then alternate)
-CLEAR_SHORT = 40.0      # mm: the clear walk aims this much short (X9 2026-11-29: it slipped 1.3x, turned
-                        # 75 mm too far out, the new wall D was out of L's reach and R1 hit wall F)
+CLEAR_SHORT = 0.0       # mm: aim the clear walk this much short. 40 tried 2026-11-29: run 17:39 the clear
+                        # walk slipped 1.3x (D out of reach), run 20:14 it walked 0.7x and with 40 short
+                        # L2 ended 2.5 cm inside the next wall's line and stuck on the H/I box corner. The
+                        # clear walk is +-30 %, so aim at the middle of the window: L2's toe (238 mm)
+                        # + 5 cm .. L's reach (~340 mm) -> the nominal 285 mm
 REFINE_MAX = 8.0        # deg: an A/P refine further than this from the L + A angle is ignored
 FAR_GAP = 30.0          # mm: L touched the new wall this much beyond --gap -> strafe in before walking on
 SHIFT_MAX = 60.0        # mm: a turn shift across the new wall larger than this = wrong contact, ignored
