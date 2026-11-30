@@ -57,6 +57,8 @@ STRAFE_SCALE_L = 0.60     # was 0.4
 STRAFE_SCALE_R = 0.83     # was 2.0
 PROBE_OFFSET = 20.0        # X5: ext = PROBE_SLOPE * gap + PROBE_OFFSET (mm), recalibrate in X5c
 PROBE_SLOPE = 0.89
+PROBE_REPLY_S = 30.0      # wait this long for a probe's result line (high probes take ~15 s)
+PROBE_RETRIES = 2         # X9 2026-11-29: a result line lost over WiFi -> probe again, up to this often
 PROBE_DX = 60.0           # firmware PROBE_DX: probes A / P touch the wall 2*PROBE_DX apart along x
 ANGLE_ZERO = 0.3          # wall_angle() reading with the robot truly parallel (deg), subtract it
                           # X6: -0.5; ap_cal 2026-11-28 (apcal_213728, 3 placements x 4): +0.3, std 1.5
@@ -161,6 +163,7 @@ class Robot:
         self._tilt_yaw = None        # imu_yaw when that buffer started
         self._tilt_t = 0.0           # frame_time of the last frame looked at
         self.link = link
+        self.lost_replies = 0        # probe result lines that never arrived (probe() retried them)
         self.sticks = (0.0, 0.0, 0.0)          # lx, ly, rx as esp_teleop sends them
         self._seq = 0
         self._stop = threading.Event()
@@ -390,14 +393,42 @@ class Robot:
         f = self._frame()
         return math.copysign(math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale, dist)
 
-    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0, reach=None):
-        """One wall probe. v_fast / slow_from (X8): go out at v_fast mm/s until ext = slow_from, then 20. Returns dict(contact, ext, gap); gap = wall distance in mm, None if no wall."""
+    def _probe_once(self, side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach, retry=False):
+        """Send one probe and wait for its 'probe side=' result line. Returns the line, or None if
+        it never came. X9 run 2026-11-29 17:39: the robot probed (frame log: contact at ext 41.6)
+        but the result line was lost over WiFi (status gaps=1), and the 30 s TimeoutError ended
+        the run. A probe can simply be done again, so probe() retries instead of giving up."""
         self._drain()
         self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach)
-        line = self.link.wait_for('probe ', 3)   # "probe L: start" or "probe refused: ..."
+        try:
+            line = self.link.wait_for('probe ', 3)   # "probe L: start" or "probe refused: ..."
+        except TimeoutError:
+            line = ''                                # the start line itself may be lost: wait on
         if 'refused' in line:
-            raise RuntimeError(line)
-        line = self.link.wait_for('probe side=', 30)   # high probes slide the body: ~15 s
+            if not retry:
+                raise RuntimeError(line)
+            time.sleep(2.0)                          # a retry can find the last probe still busy
+            return None
+        if line.startswith('probe side='):
+            return line
+        try:
+            return self.link.wait_for('probe side=', PROBE_REPLY_S)   # high probes slide the body: ~15 s
+        except TimeoutError:
+            return None
+
+    def probe(self, side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0, reach=None):
+        """One wall probe. v_fast / slow_from (X8): go out at v_fast mm/s until ext = slow_from, then 20. Returns dict(contact, ext, gap); gap = wall distance in mm, None if no wall."""
+        line = None
+        for attempt in range(1 + PROBE_RETRIES):
+            line = self._probe_once(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach,
+                                    retry=attempt > 0)
+            if line is not None:
+                break
+            self.lost_replies += 1
+            print(f'  probe {side}: no reply within {PROBE_REPLY_S:.0f} s (lost over WiFi?), '
+                  f'probing again ({attempt + 1}/{PROBE_RETRIES})')
+        if line is None:
+            raise TimeoutError(f'probe {side}: no reply after {1 + PROBE_RETRIES} tries')
         r = dict(kv.split('=') for kv in line.split()[1:] if '=' in kv)
         contact = r['contact'] == '1'
         ext = float(r['ext'])

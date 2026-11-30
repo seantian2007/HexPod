@@ -14,6 +14,11 @@ Wall following, probes and the lateral control are X8's (x8_follow.Follower, --c
     turn left). Corner angle = wall_yaw(new) - wall_yaw(old), whatever turns it took.
   * after a convex turn: walk ENTER_BLIND, then side-probe every step until L2 touches the new wall
     (X9 sim: slip during the clear walk put the new wall up to ~100 mm off the fixed 380 mm enter).
+    X9 run 2026-11-29 (C -> D): the clear walk aims CLEAR_SHORT short; once L2 is ENTER_PAST beside
+    the new wall by dead reckoning and L still misses, strafe toward it (<= ENTER_STRAFE, then walk
+    on); L touching far out (> --gap + FAR_GAP) strafes in first; no extra walk after L touches:
+    settle uses L + A, and refine_angle() redoes the angle with A/P one step later.
+  * a probe whose result line is lost over WiFi is sent again (Robot.probe, PROBE_RETRIES).
   * a wall ahead while entering after a convex turn (a short wall, X9 wall D = 38 cm) is the next
     CONCAVE corner, not a stop: settle on the short wall first, then the main loop turns.
   * map: dead reckoning (walks / strafes along the gyro heading) and every probe contact as a wall
@@ -49,6 +54,15 @@ AP_TRIES = 4
 LP_DX = PROBE_DX        # L (x = 0) and A or P (x = +-60) are this far apart
 LOOP_TOL = 45.0         # deg: |sum of turns| within 360 +- this counts as one full turn
 ENTER_BLIND = 230.0     # mm walked after a convex turn before side-probing for the new wall (it starts ~285 ahead)
+ENTER_PAST = 100.0      # mm: by dead reckoning L2 is this far beside the new wall -> strafe toward it. Not
+                        # less: the clear walk also drifts AWAY from the old wall (X9 sim 58 mm, video
+                        # 40 mm), so the new wall starts that much further ahead, and strafing before
+                        # it starts drives L2's leg into the corner (X9 sim n1, wall I)
+ENTER_STRAFE = 120.0    # mm: strafe at most this far in before walking on again (then alternate)
+CLEAR_SHORT = 40.0      # mm: the clear walk aims this much short (X9 2026-11-29: it slipped 1.3x, turned
+                        # 75 mm too far out, the new wall D was out of L's reach and R1 hit wall F)
+REFINE_MAX = 8.0        # deg: an A/P refine further than this from the L + A angle is ignored
+FAR_GAP = 30.0          # mm: L touched the new wall this much beyond --gap -> strafe in before walking on
 SHIFT_MAX = 60.0        # mm: a turn shift across the new wall larger than this = wrong contact, ignored
 MATCH_DEG = 20.0        # deg: the closing corner's angle must match corner 1's within this
 CLOSE_MIN, CLOSE_FRAC = 400.0, 0.15   # mm: the closing corner must be this near corner 1 (dead reckoning)
@@ -159,6 +173,7 @@ class LoopFollower(x8.Follower):
     def wall_angle_any(self):
         """Angle to the new wall after a coarse turn, for any corner angle. Returns dict(deg, gap)
         (deg > 0 = nose away from the wall) or None. Turns AP_STEP and retries on a double miss."""
+        self.settled_lp = False
         for k in range(AP_TRIES):
             w = self.bot.wall_angle(None)
             if w is not None:
@@ -182,6 +197,7 @@ class LoopFollower(x8.Follower):
                 self.log(ev='settle_lp', angle=round(deg, 1))
                 if abs(deg) <= 12.0:
                     # small angle: the miss was the wall END (a short wall), the angle is good
+                    self.settled_lp = True
                     return dict(deg=deg, gap=lp['gap'])
                 self.bot.turn(deg)               # big: turn by it and measure A/P again
                 continue
@@ -237,11 +253,39 @@ class LoopFollower(x8.Follower):
               + (f', at ({pos[0]/10:.0f}, {pos[1]/10:.0f}) cm' if pos else ''))
         r = self.side()
         self.keep_gap(r['gap'] if r['contact'] else w['gap'])
+        if self.settled_lp:
+            self.refine_angle()
         if self.loop_closed():
             return True
         if self.a.height:
             self.measure_height()
         return True
+
+    def refine_angle(self):
+        """The corner was settled with L + A or L + P (60 mm baseline, ~2x the angle noise of A/P):
+        walk one step along the new wall and measure A/P (120 mm); if the wall goes on, that
+        direction replaces the settle one (and the corner angle with it). On a short wall (a wall
+        ahead already) the L + A/P angle stays."""
+        walked, fg = self.walk_watching(self.a.step)
+        if fg is not None or walked < 1:
+            self.log(ev='refine_skip', front=round(fg, 1) if fg is not None else None)
+            return
+        w = self.bot.wall_angle(None)
+        if w is None:
+            self.log(ev='refine_skip', front=None)
+            return
+        new = self.bot.yaw() + w['deg']
+        d = x9_close.wrap(new - self.wall_yaw)
+        self.log(ev='refine_ap', angle=round(w['deg'], 1), change=round(d, 1))
+        if abs(d) > REFINE_MAX:
+            return                               # the two disagree badly: keep the first
+        if abs(w['deg']) > 2.0:
+            self.bot.turn(w['deg'])
+        self.wall_yaw = new
+        self.cur['yaw'] = new
+        c = self.corners[-1]
+        c['corner_deg'] = round(c['corner_deg'] + d, 1)
+        print(f'  corner {c["n"]} refined with A/P after one step: {c["corner_deg"]:+.1f} deg ({d:+.1f})')
 
     def _take_settle_points(self):
         """Points logged since the coarse turn started belong to the new wall."""
@@ -315,7 +359,7 @@ class LoopFollower(x8.Follower):
         g = self.prev_gap if self.prev_gap is not None else self.a.gap
         p = self._body_to_world(-past, SIDE_Y + g)
         self.pending.append((round(p[0], 1), round(p[1], 1), 'S'))
-        go = max(0.0, x8.TOE_RADIUS + self.a.gap - past)
+        go = max(0.0, x8.TOE_RADIUS + self.a.gap - past - self.a.clear_short)
         walked, fg = self.walk_watching(go)
         self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
         if fg is not None:
@@ -329,23 +373,39 @@ class LoopFollower(x8.Follower):
         # Enter: the new wall starts ~285 mm ahead (if the clear walk went as planned). X9 sim: slip
         # during the clear walk left the robot up to ~100 mm short or long of that, and the fixed
         # 380 mm walk + sideways seek then missed the wall or found the wrong one. So walk
-        # ENTER_BLIND watching ahead, then side-probe every step until L2 touches the new wall,
-        # then walk on PROBE_DX + 35 so P is beside it too.
+        # ENTER_BLIND watching ahead, then side-probe every step until L2 touches the new wall.
+        # X9 run 2026-11-29: the clear walk went 75 mm too far, so the new wall was out of L's
+        # reach; L kept missing and the robot kept walking forward until R1 hit the next wall.
+        # A miss once L2 is (by dead reckoning) beside the new wall means "too far", not "not
+        # started yet": stop walking and strafe toward it (the seek below). The new wall starts
+        # as far ahead as the body centre was from the old wall line.
         n_pend = len(self.pending)
+        start = SIDE_Y + g                        # dead reckoning: where the new wall begins
         walked, fg = self.walk_watching(ENTER_BLIND)
-        touched = False
+        touched, gap_l, strafed = False, None, 0.0
         while fg is None and walked < self.a.enter_max:
             r = self.bot.probe('L')
             if r['contact']:
-                touched = True
-                w2, fg = self.walk_watching(PROBE_DX + 35)
-                walked += w2
+                touched, gap_l = True, r['gap']
                 break
+            if self.a.enter_strafe and walked >= start + ENTER_PAST and strafed < ENTER_STRAFE:
+                strafed += self.strafe(self.a.seek)     # beside it by dead reckoning: strafe in
+                continue
             w2, fg = self.walk_watching(self.a.step)
             walked += w2
+        if strafed:
+            self.log(ev='enter_seek', strafed=round(strafed), touched=int(touched))
+        if touched and gap_l is not None and gap_l > self.a.gap + FAR_GAP:
+            # L2 touched, but far out: strafe in first, so the settle probes are at the normal gap
+            self.log(ev='enter_far', gap=round(gap_l, 1))
+            self.strafe(min(gap_l - self.a.gap, self.a.seek_max))
+        # No walk on until P is beside the wall too (Sean 2026-11-29: walls can be short, keep the
+        # length for the next corner): A, 60 mm ahead of L2, is already beside it, so settle
+        # measures the angle with L + A, and refine_angle() redoes it with A/P after one step.
         ahead = self.pending[n_pend:]            # a wall ahead now is the wall AFTER the new one
         del self.pending[n_pend:]
-        self.log(ev='enter', walked=round(walked), touched=int(touched), front=round(fg, 1) if fg is not None else None)
+        self.log(ev='enter', walked=round(walked), touched=int(touched), start=round(start),
+                 front=round(fg, 1) if fg is not None else None)
         if fg is not None:
             # X9 wall D (38 cm): the next wall is already ahead. Settle on this short wall first;
             # the main loop's front probe then makes the concave turn.
@@ -426,6 +486,10 @@ def main():
     ap.add_argument('--gap-tol', type=float, default=10)
     ap.add_argument('--turn-room', type=float, default=x8.TOE_RADIUS + 30)
     ap.add_argument('--enter-max', type=float, default=600, help='mm: give up side-probing for the new wall after a convex turn')
+    ap.add_argument('--enter-strafe', action='store_true',
+                    help='after a convex turn, strafe toward the new wall once dead reckoning says L2 is past its start '
+                         'and L still misses (off: X9 sim, strafing early drove L1 into the H/I corner)')
+    ap.add_argument('--clear-short', type=float, default=CLEAR_SHORT, help='mm: aim the convex clear walk this much short')
     ap.add_argument('--seek', type=float, default=40)
     ap.add_argument('--seek-max', type=float, default=250)
     ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
