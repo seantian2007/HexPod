@@ -26,7 +26,7 @@ en: {
   how6: '<b>Unlock</b>Your code makes the simulator move, and the real robot if you have one.',
 
   pathH: 'The path',
-  pathP: 'Ten stages, from one servo to a walking robot. Stages 0–6 are ready; 7–9 are coming as we build them.',
+  pathP: 'Ten stages, from one servo to a walking robot. Every stage has its page and a practice notebook.',
   c_build_no: 'Before you start · optional', c_build_q: 'From a box of parts to a robot that stands. Only needed before Stage 5.',
   c0_no: 'Stage 0', c0_q: 'How does a pulse become an angle, and how much power do 18 servos need?',
   c1_no: 'Stage 1', c1_q: 'Given three joint angles, where is the foot?',
@@ -35,9 +35,9 @@ en: {
   c4_no: 'Stage 4', c4_q: 'How hard does each servo push, and how precise is the foot?',
   c5_no: 'Stage 5', c5_q: 'How do you move the body while all six feet stay put?',
   c6_no: 'Stage 6', c6_q: 'How do six legs take turns so the robot walks?',
-  c7_no: 'Stage 7 · coming soon', c7_q: 'Move the math from the laptop onto the ESP32.',
-  c8_no: 'Stage 8 · coming soon', c8_q: 'Add an IMU and keep the body level on a slope.',
-  c9_no: 'Stage 9 · coming soon', c9_q: 'Simulators, central pattern generators, learned gaits.',
+  c7_no: 'Stage 7', c7_q: 'How does the robot keep a steady beat, and stay safe when something goes wrong?',
+  c8_no: 'Stage 8', c8_q: 'Which way is down, how far have I turned, and did a leg touch something?',
+  c9_no: 'Stage 9', c9_q: 'Where am I, and how sure am I? Kalman and particle filters.',
 
   needH: 'Do I need the robot?',
   needSimH: 'No: browser or Python only',
@@ -73,7 +73,7 @@ zh: {
   how6: '<b>解锁</b>你的代码让仿真动起来；有实机的话，实机也会动。',
 
   pathH: '学习路线',
-  pathP: '一共十个阶段，从一个舵机到会走路的机器人。阶段 0–6 已经可以学，7–9 会随着我们的进度补上。',
+  pathP: '一共十个阶段，从一个舵机到会走路的机器人。每个阶段都有页面和练习 notebook。',
   c_build_no: '开始之前 · 选做', c_build_q: '从一箱零件到一台能站起来的机器人。阶段 5 之前做完就行。',
   c0_no: '阶段 0', c0_q: '一个脉冲怎么变成一个角度？18 个舵机要多大的电？',
   c1_no: '阶段 1', c1_q: '知道三个关节角，脚尖在哪？',
@@ -82,9 +82,9 @@ zh: {
   c4_no: '阶段 4', c4_q: '每个舵机要使多大劲？脚尖能有多准？',
   c5_no: '阶段 5', c5_q: '六只脚都不动，怎么让机身动？',
   c6_no: '阶段 6', c6_q: '六条腿怎么轮流迈步，机器人才能走起来？',
-  c7_no: '阶段 7 · 即将推出', c7_q: '把电脑上的计算搬到 ESP32 上。',
-  c8_no: '阶段 8 · 即将推出', c8_q: '加一个 IMU，在斜坡上也让机身保持水平。',
-  c9_no: '阶段 9 · 即将推出', c9_q: '仿真器、CPG（中枢模式发生器）、学出来的步态。',
+  c7_no: '阶段 7', c7_q: '机器人怎样保持稳定的节拍，出问题时又怎样保证安全？',
+  c8_no: '阶段 8', c8_q: '哪边是下？转了多少？腿碰到东西了吗？',
+  c9_no: '阶段 9', c9_q: '我在哪？有多确定？Kalman 滤波和粒子滤波。',
 
   needH: '一定要有实机吗？',
   needSimH: '不用：浏览器或 Python 就够',

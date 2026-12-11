@@ -22,3 +22,9 @@ These are loaded straight from Wikimedia Commons. Check each file page for the a
 | Stage 5 | Hexapod_general_Anim.gif | https://commons.wikimedia.org/wiki/File:Hexapod_general_Anim.gif |
 | Stage 6 | Muybridge_race_horse_animated.gif | https://commons.wikimedia.org/wiki/File:Muybridge_race_horse_animated.gif |
 | Stage 6 | The_Horse_in_Motion.jpg | https://commons.wikimedia.org/wiki/File:The_Horse_in_Motion.jpg |
+| Stage 7 | Margaret_Hamilton_-_restoration.jpg | https://commons.wikimedia.org/wiki/File:Margaret_Hamilton_-_restoration.jpg |
+| Stage 7 | Agc_view.jpg | https://commons.wikimedia.org/wiki/File:Agc_view.jpg |
+| Stage 8 | Falling_cat_1894.jpg | https://commons.wikimedia.org/wiki/File:Falling_cat_1894.jpg |
+| Stage 8 | Gyroscope_operation.gif | https://commons.wikimedia.org/wiki/File:Gyroscope_operation.gif |
+| Stage 9 | Rudolf_Kalman.jpg | https://commons.wikimedia.org/wiki/File:Rudolf_Kalman.jpg |
+| Stage 9 | Apollo_DSKY_interface.svg | https://commons.wikimedia.org/wiki/File:Apollo_DSKY_interface.svg |

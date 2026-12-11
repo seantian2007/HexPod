@@ -13,9 +13,9 @@ const STAGES = [
   { id: 's4', href: 'stage4/', n: '4' },
   { id: 's5', href: 'stage5/', n: '5' },
   { id: 's6', href: 'stage6/', n: '6' },
-  { id: 's7', n: '7', soon: true },
-  { id: 's8', n: '8', soon: true },
-  { id: 's9', n: '9', soon: true },
+  { id: 's7', href: 'stage7/', n: '7' },
+  { id: 's8', href: 'stage8/', n: '8' },
+  { id: 's9', href: 'stage9/', n: '9' },
 ];
 
 const COMMON_I18N = {
@@ -23,7 +23,7 @@ const COMMON_I18N = {
     langLabel: 'Language',
     n_home: 'Home', n_build: 'Build the robot', n_s0: 'Servos & power', n_s1: 'Forward kinematics', n_s2: 'Calibration',
     n_s3: 'Inverse kinematics', n_s4: 'Jacobian & forces', n_s5: 'Body kinematics', n_s6: 'Walking gaits',
-    n_s7: 'Real-time on ESP32', n_s8: 'Closing the loop', n_s9: 'Simulation & learning',
+    n_s7: 'Real-time on ESP32', n_s8: 'Sensing the body', n_s9: 'Where am I? Estimation',
     stage: 'Stage', soon: 'coming soon',
     workedT: 'Worked example', trapT: 'Common mix-up', robotT: 'Have the robot?',
     predictBtn: 'Show the answer',
@@ -38,7 +38,7 @@ const COMMON_I18N = {
     langLabel: '语言',
     n_home: '首页', n_build: '组装机器人', n_s0: '舵机与电源', n_s1: '正运动学', n_s2: '标定',
     n_s3: '逆运动学', n_s4: 'Jacobian 与受力', n_s5: '机身运动学', n_s6: '步态',
-    n_s7: 'ESP32 实时控制', n_s8: '闭环控制', n_s9: '仿真与学习',
+    n_s7: 'ESP32 实时控制', n_s8: '感知自己的身体', n_s9: '我在哪？状态估计',
     stage: '阶段', soon: '即将推出',
     workedT: '算一个例子', trapT: '容易搞混', robotT: '有实机的话',
     predictBtn: '看答案',
@@ -86,7 +86,7 @@ const Site = (() => {
       const prev = live[i - 1], next = live[i + 1];
       const lab = s => (/^s\d/.test(s.id) ? `<span data-i18n="stage"></span> ${s.n} · ` : '') + `<span data-i18n="n_${s.id}"></span>`;
       pager.innerHTML = (prev ? `<a href="${ROOT}${prev.href}index.html">← ${lab(prev)}</a>` : '<span></span>') +
-        (next ? `<a href="${ROOT}${next.href}index.html">${lab(next)} →</a>` : `<span class="mono" style="color:var(--muted)">7 · 8 · 9 — <span data-i18n="soon"></span></span>`);
+        (next ? `<a href="${ROOT}${next.href}index.html">${lab(next)} →</a>` : `<a href="${ROOT}index.html"><span data-i18n="n_home"></span> →</a>`);
     }
     const foot = document.getElementById('sitefoot');
     if (foot) foot.innerHTML = '<p data-i18n="footNote"></p>';
