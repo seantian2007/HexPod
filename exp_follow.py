@@ -142,7 +142,7 @@ def parse(desc, cal):
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
-    ap.add_argument('--truth', default='x9_course.json', help='course tape measurements for the map report ("" = none)')
+    ap.add_argument('--truth', default='dec12_course.json', help='course tape measurements for the map report ("" = none)')
     if cal:
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
         ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')

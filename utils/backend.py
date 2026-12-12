@@ -1,6 +1,6 @@
 """Offline back end (Dec 12): factor-graph smoothing of one lap from the raw log of exp3 / exp4.
 
-    python3 -m utils.backend logs/exp4_formal_<stamp>/                    # all ablations, vs x9_course.json
+    python3 -m utils.backend logs/exp4_formal_<stamp>/                    # all ablations, vs dec12_course.json
     python3 -m utils.backend logs/exp4_formal_<stamp>/ --only full no_cal
     python3 -m utils.backend logs/exp4_formal_<stamp>/ --truth ""          # no tape comparison
 
@@ -545,7 +545,7 @@ def plot(path, results, truth):
     return path
 
 
-def report(folder, truth='x9_course.json', only=None, verbose=False):
+def report(folder, truth='dec12_course.json', only=None, verbose=False):
     cfg, evs, F, fmap = load_run(folder)
     tr = json.load(open(truth)) if truth and os.path.exists(truth) else None
     results = frontend_result(fmap, tr)
@@ -588,7 +588,7 @@ def report(folder, truth='x9_course.json', only=None, verbose=False):
 def main():
     ap = argparse.ArgumentParser(description='offline factor-graph back end on an exp3 / exp4 run folder')
     ap.add_argument('folder')
-    ap.add_argument('--truth', default='x9_course.json', help='course tape json ("" = none)')
+    ap.add_argument('--truth', default='dec12_course.json', help='course tape json ("" = none)')
     ap.add_argument('--only', nargs='*', choices=list(ABLATIONS), help='only these ablations')
     ap.add_argument('-v', action='store_true', help='print the solver iterations')
     a = ap.parse_args()
