@@ -29,4 +29,10 @@ the two convex corners of the added obstacle, D->E and E->F). The raw tape-and-c
 | I | 152 | 22 | 152.1 | 22.4 | +0.1 | +0.4 | +64.2 (concave) |
 | J | 212 | 88 | 212.0 | 86.7 | +0.0 | -1.3 | +92.6 (concave) |
 
+With the exp3/exp4 start pose: `figures/dec12_fig1_course_start.png` (orange robot at its default
+stance, x = the taped toe marks L1/R1/R3, arrow = heading). Start pose (rigid fit of the toe marks to
+the default stance on the adjusted walls A and J): body centre 27.8 cm from A,
+39.8 cm from J, heading 166.4 deg (nose 12.9 deg toward
+A); toe residuals <= 1.3 cm. Tape gave 27 / 40 cm, compass 169 deg.
+
 Sum of turns: +360 deg (room). Raw misclosure: E -4.0 cm, N -6.5 cm.

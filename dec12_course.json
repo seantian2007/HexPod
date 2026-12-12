@@ -86,6 +86,16 @@
   null,
   null
  ],
- "start": null,
- "note": "Sean 2026-12-12, tape + compass; closure error distributed by weighted LS (tape 1.0 cm, compass 3.0 deg). turns + = right (concave), at the end of each wall (A->B ... J->A). Start pose not measured yet."
+ "start": {
+  "from_wall_cm": 27.8,
+  "from_prev_wall_cm": 39.8,
+  "nose_toward_wall_deg": 12.9,
+  "heading_deg": 166.4,
+  "centre_EN_cm": [
+   -27.2,
+   -41.5
+  ],
+  "source": "rigid fit of taped toe marks L1/R1/R3 (residual <= 1.3 cm); tape: 27 from A, 40 from J, compass 169 deg"
+ },
+ "note": "Sean 2026-12-12, tape + compass; closure error distributed by weighted LS (tape 1.0 cm, compass 3.0 deg). turns + = right (concave), at the end of each wall (A->B ... J->A). start: body centre, from_wall = wall A, from_prev_wall = wall J."
 }
