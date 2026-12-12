@@ -52,12 +52,35 @@ def true_scales(stops, side):
     sg = 1.0 if side == 'F' else -1.0
     out = []
     for p, q in zip(stops, stops[1:]):
-        if p.get('ruler') is None or q.get('ruler') is None:
+        if p.get('ruler') is None or q.get('ruler') is None or q.get('resume'):
             continue
         ux, _ = body_u(p['odo'], q['odo'])
         if ux > 15:
             out.append(-sg * (q['ruler'] - p['ruler']) / ux)
     return out
+
+
+SIDE_GAP = 30.0          # mm: L2 toe to the wall on the left while calibrating (corner mode)
+SIDE_BAND = (15.0, 45.0)  # strafe back to SIDE_GAP when outside this band
+
+
+def keep_side(bot, run, label, tries=3):
+    """Corner mode: keep the wall on the LEFT at SIDE_GAP (side probe L2, strafe). exp2 run 151816: after
+    the turn L2 already touched the new wall (A/P gap ~ -10 mm) and rubbed along it during the rear
+    calibration. Returns (gap or None, moved)."""
+    moved = False
+    for _ in range(tries):
+        r = bot.probe('L')
+        g = r['gap'] if r['contact'] else None
+        run.ev('side_check', label=label, gap=g)
+        if g is not None and SIDE_BAND[0] <= g <= SIDE_BAND[1]:
+            break
+        d = 40.0 if g is None else g - SIDE_GAP        # + = strafe LEFT (toward the wall)
+        d = math.copysign(min(max(abs(d), 15.0), 40.0), d)
+        print(f'    side gap {g if g is None else round(g)} mm -> strafe {d:+.0f} mm')
+        bot.strafe(d)
+        moved = True
+    return g, moved
 
 
 def one(cal, bot, run, side, k, rows, stops_all, heading):
@@ -106,7 +129,11 @@ def main():
     ruler = (lambda label: ask_number(f'    ruler [{label}]: toe tip to wall, mm (Enter = skip): ',
                                       allow_blank=True)) if a.ruler else None
     heading = [None]
-    cal = CornerCal(bot, lambda d: bot.walk(d, heading=heading[0]), run, n=a.n, step=a.step, ruler=ruler)
+    # corner mode: the wall on the left is checked between round trips (front and rear), strafing back
+    # to SIDE_GAP if the back-and-forth walking drifted toward or away from it
+    between = (lambda: keep_side(bot, run, 'between')[1]) if a.mode == 'corner' else None
+    cal = CornerCal(bot, lambda d: bot.walk(d, heading=heading[0]), run, n=a.n, step=a.step, ruler=ruler,
+                    between=between)
     rows, stops = [], []
     try:
         bot.ready()
@@ -136,6 +163,11 @@ def main():
                     bot.turn(w['deg'])
                 run.ev('corner_turn', turned=turned, residual=w['deg'] if w else None)
                 print(f'  turned {turned:+.1f} deg' + (f', A/P residual {w["deg"]:+.1f}' if w else ', A/P found no wall'))
+                g, moved = keep_side(bot, run, 'after_turn')   # NEW: off the new wall before walking along it
+                if moved:
+                    w = bot.wall_angle()                       # square up again after the strafe
+                    if w is not None and abs(w['deg']) > 2:
+                        bot.turn(w['deg'])
                 heading[0] = bot.yaw()
                 one(cal, bot, run, 'R', k, rows, stops, heading[0])
     except (TimeoutError, RuntimeError) as e:

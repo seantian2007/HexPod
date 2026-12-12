@@ -24,14 +24,18 @@ import statistics
 from utils.calib import probe_gain
 
 CAL_N = 4            # round trips (away + back) per calibration: sigma_s ~ 7.7 % / sqrt(2n) .. / sqrt(n)
-CAL_STEP = 40.0      # mm (real, slope-scale estimate) per move away from the wall. Reach: front probe sees
-                     # gap <= 95 - 27 = 68 mm, so near (12) + step * s (<= 1.25) must stay below ~65
+CAL_STEP = 50.0      # mm (real, slope-scale estimate) per move away from the wall. 40 -> 50 (exp2 run 151816:
+                     # s depends on the length of one walk call; 28-40 mm walks gave 0.6-0.95, the 50 mm walks of
+                     # exp1 1.14-1.25) = the wall follower's --step, so s is measured for the walks it corrects.
+                     # Reach: front probe sees gap <= ~68 mm; a far stop out of reach comes back (step x 0.8)
 CAL_NEAR = 12.0      # mm: gap at the near stop (toe to wall)
 CAL_LIFT = 30.0      # mm: probe lift (as x8_follow's front probe)
 APPROACH_MAX = 40.0  # mm: never move further than this toward the wall without probing
 APPROACH_TOL = 8.0   # mm: near enough
 REAR_SEARCH = 120.0  # mm: rear wall not felt at first -> back up at most this far (in APPROACH_MAX pieces)
 MIN_U = 15.0         # mm: moves shorter than this give no estimate (too noisy)
+NEAR_TOL = 10.0      # mm: after a return the gap must be <= near + this, else extra approach moves (no estimate)
+NEAR_FIX_MAX = 3     # at most this many extra approach moves per round trip
 OUTLIER = 0.30       # an estimate further than this from the median is dropped
 
 
@@ -129,13 +133,20 @@ class CornerCal:
                 far = self.stop(side, f'far{i + 1}')
                 if not far['contact']:            # out of reach (scale larger than assumed): come back
                     self.walk(sg * self.step * 0.8)
-                    r = self.stop(side, f'near{i + 1}')
                     self.step *= 0.8
-                    if not r['contact']:
-                        break
-                    continue
-                self.walk(sg * max(MIN_U, far['gap'] - self.near))   # back to the near spot (no creep)
+                else:
+                    self.walk(sg * max(MIN_U, far['gap'] - self.near))   # back to the near spot
                 r = self.stop(side, f'near{i + 1}')
+                # exp2 run 151816 (rear): the return fell short every time (rear probe under-reads the gap,
+                # the body slid while probing), the gap crept 35 -> 110 mm. Close the loop: walk in again
+                # until the gap is back near `near` (also after a miss above). These moves give no estimate
+                # (short, a different length than the calibration moves): the stop after one is 'resume'.
+                fixes = 0
+                while r['contact'] and r['gap'] > self.near + NEAR_TOL and fixes < NEAR_FIX_MAX:
+                    self.walk(sg * min(APPROACH_MAX, max(MIN_U, r['gap'] - self.near)))
+                    fixes += 1
+                    r = self.stop(side, f'fix{i + 1}.{fixes}')
+                    r['resume'] = 1
                 if not r['contact']:
                     break
                 if self.between is not None and i < self.n - 1 and self.between():
