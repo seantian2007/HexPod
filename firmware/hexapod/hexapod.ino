@@ -28,6 +28,11 @@
 //        x = A stand up / reset   B stop and park   N / P next / previous gait
 //            Z zero the commanded odometry and the IMU heading (used by walk_test.py)
 //            M mark: +1 on the "mark" column of the data log (X4, gamepad Y)
+//            0 servo zero (NEW, Dec 12): from RUN (standing still) or HOLD, move every joint in 2 s
+//              to theta = (0, 0, 90), i.e. every servo at its ZERO_PULSE, then HOLD there (A = go home).
+//              Used to put a servo horn back on its spline at the calibrated centre.
+//   U,<joint>,<delta_us>     NEW (Dec 12): add delta_us to the live zero trim of joint 0..17 (not saved,
+//                            gone after a reset). Answers "trim joint=.. zero=.." (the new ZERO_PULSE).
 //   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast_mm_s>,<slow_from_mm>[,<reach_mm>]]
 //     side L/F/A/P, or S = sweep along the left wall to find its end (X8; reach = toe out to the left)
 //     side R (NEW, Dec 12 corner calibration) = leg L3 straight BACKWARD, the mirror image of F
@@ -112,7 +117,8 @@ struct Command {
     float lx, ly, rx;
     uint32_t t_ms;            // when it arrived (millis), used by the timeout
 };
-enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZERO = 'Z', EV_MARK = 'M' };
+enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZERO = 'Z', EV_MARK = 'M',
+                   EV_SERVO_ZERO = '0' };   // NEW (Dec 12): all servos to their zero pulse
 
 // One wall probe request (NEW, stage 8), from a Q line.
 struct ProbeReq {
@@ -315,8 +321,10 @@ bool pca_init() {
     return true;
 }
 
-enum State { RELAXED, STANDUP, RUN, HOLD, HOMING };
-const char* STATE_NAMES[] = {"RELAXED", "STANDUP", "RUN", "HOLD", "HOMING"};
+enum State { RELAXED, STANDUP, RUN, HOLD, HOMING, ZEROING };   // ZEROING: NEW (Dec 12)
+const char* STATE_NAMES[] = {"RELAXED", "STANDUP", "RUN", "HOLD", "HOMING", "ZEROING"};
+const int ZEROING_FRAMES = 100;                            // NEW: 2 s to the servo zero pose
+volatile bool trim_changed = false;                        // NEW: a U line changed ZERO_TRIM (HOLD rewrites)
 State state = RELAXED;
 Gait gait = TRIPOD;
 
@@ -689,12 +697,13 @@ void control_task(void*) {
 
         // button events for this frame
         char ev;
-        bool ev_a = false, ev_b = false, ev_zero = false;
+        bool ev_a = false, ev_b = false, ev_zero = false, ev_servo_zero = false;
         int gait_step = 0;
         while (xQueueReceive(event_q, &ev, 0) == pdTRUE) {
             if (ev == EV_A) ev_a = true;
             if (ev == EV_B) ev_b = true;
             if (ev == EV_ZERO) ev_zero = true;
+            if (ev == EV_SERVO_ZERO) ev_servo_zero = true;
             if (ev == EV_MARK) {
                 mark++;
                 log_msg("mark %u", (unsigned)mark);
@@ -771,7 +780,36 @@ void control_task(void*) {
             break;
         }
 
+        case ZEROING: {                                    // NEW (Dec 12): straight line to theta = (0, 0, 90)
+            counter++;
+            float k = (float)counter / ZEROING_FRAMES;
+            float th[NUM_JOINTS];
+            for (int i = 0; i < NUM_JOINTS; i++) {
+                float target = (i % 3 == 2) ? 90.0f : 0.0f;
+                th[i] = hold_from[i] + k * (target - hold_from[i]);
+            }
+            frame_clamps = clamp_frame(th, prev, MAX_STEP);
+            n_clamps += frame_clamps;
+            write_angles(th);
+            memcpy(prev, th, sizeof(prev));
+            if (counter >= ZEROING_FRAMES) {
+                state = HOLD;
+                log_msg("state HOLD at servo zero, theta = (0, 0, 90) on every leg: press A to go home");
+            }
+            break;
+        }
+
         case HOLD:                                         // keep the last frame until A
+            if (trim_changed) {                            // NEW: show a new zero trim at once
+                trim_changed = false;
+                write_angles(prev);
+            }
+            if (ev_servo_zero) {                           // NEW: HOLD -> servo zero too
+                memcpy(hold_from, prev, sizeof(prev));
+                counter = 0;
+                state = ZEROING;
+                log_msg("state ZEROING");
+            }
             if (ev_a) {
                 memcpy(hold_from, prev, sizeof(prev));
                 counter = 0;
@@ -793,6 +831,17 @@ void control_task(void*) {
                 odo_x = odo_y = odo_yaw = 0;
                 imu_yaw = 0;
                 log_msg("odo reset");
+            }
+            if (ev_servo_zero) {                           // NEW (Dec 12): servo zero pose
+                if (!walker.stopped || probe.phase != PR_IDLE) {
+                    log_msg("servo zero refused: stop walking / probing first");
+                } else {
+                    memcpy(hold_from, prev, sizeof(prev));
+                    counter = 0;
+                    state = ZEROING;
+                    log_msg("state ZEROING");
+                    break;
+                }
             }
             if (have_preq) {
                 if (probe.phase != PR_IDLE) {
@@ -980,7 +1029,7 @@ bool handle_line(char* line, CommState* cs) {
     // computer sends the copies of one event back to back.
     if (strcmp(fields[0], "E") == 0 && (n == 2 || n == 3)) {
         const char* x = fields[n - 1];
-        if (strlen(x) != 1 || !strchr("ABNPZM", x[0])) return false;
+        if (strlen(x) != 1 || !strchr("ABNPZM0", x[0])) return false;
         if (n == 3) {
             char* end;
             uint32_t id = strtoul(fields[1], &end, 10);
@@ -1017,6 +1066,24 @@ bool handle_line(char* line, CommState* cs) {
     }
 
     // S: status (NEW). Answered through the log, so it reaches serial and UDP alike.
+    // U,<joint>,<delta_us>: live zero trim (NEW, Dec 12). Not numbered: a lost or doubled line is seen
+    // in the answer, and the person pressing the button just presses again.
+    if (strcmp(fields[0], "U") == 0 && n == 3) {
+        char* end;
+        long j = strtol(fields[1], &end, 10);
+        if (*end != '\0' || j < 0 || j >= NUM_JOINTS) return false;
+        float d = strtof(fields[2], &end);
+        if (*end != '\0' || !isfinite(d) || fabsf(d) > 100.0f) return false;
+        if (fabsf(ZERO_TRIM[j] + d) > 150.0f) {
+            log_msg("trim refused: joint %ld would be more than 150 us off ZERO_PULSE", j);
+            return true;
+        }
+        ZERO_TRIM[j] += d;
+        trim_changed = true;
+        log_msg("trim joint=%ld trim=%+.0f zero=%.0f", j, (double)ZERO_TRIM[j], (double)(ZERO_PULSE[j] + ZERO_TRIM[j]));
+        return true;
+    }
+
     if (strcmp(fields[0], "S") == 0 && n == 1) {
         log_msg("status state=%s gait=%s recording=%d parked=%d", STATE_NAMES[state],
                 GAITS[gait].name, recording ? 1 : 0, parked_now ? 1 : 0);

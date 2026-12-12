@@ -62,7 +62,7 @@ class _Link:
         raise NotImplementedError
 
     def event(self, x):
-        """Button event x in 'ABNPZM'. Numbered so the ESP32 runs it once even if copies arrive."""
+        """Button event x in 'ABNPZM0' ('0' = servo zero pose, Dec 12). Numbered so the ESP32 runs it once even if copies arrive."""
         self._event_id = (self._event_id + 1) & 0xFFFFFFFF
         self._send_numbered(f'E,{self._event_id},{x}')
 

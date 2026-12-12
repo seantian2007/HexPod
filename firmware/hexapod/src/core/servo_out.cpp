@@ -1,5 +1,7 @@
 #include "servo_out.h"
 
+float ZERO_TRIM[NUM_JOINTS] = {0};
+
 int clamp_frame(float th[NUM_JOINTS], const float prev[NUM_JOINTS], float max_step) {
     int n = 0;
     for (int i = 0; i < NUM_JOINTS; i++) {
@@ -17,11 +19,11 @@ void angles_to_pulses(const float th[NUM_JOINTS], float us[NUM_JOINTS]) {
         float s = (i >= 9) ? -1.0f : 1.0f;
         int joint = i % 3;
         if (joint == 0) {
-            us[i] = ZERO_PULSE[i] + th[i] * PULSE_PER_DEGREE;
+            us[i] = ZERO_PULSE[i] + ZERO_TRIM[i] + th[i] * PULSE_PER_DEGREE;
         } else if (joint == 1) {
-            us[i] = ZERO_PULSE[i] + s * th[i] * PULSE_PER_DEGREE;
+            us[i] = ZERO_PULSE[i] + ZERO_TRIM[i] + s * th[i] * PULSE_PER_DEGREE;
         } else {
-            us[i] = ZERO_PULSE[i] + s * (th[i] - 90.0f) * PULSE_PER_DEGREE;
+            us[i] = ZERO_PULSE[i] + ZERO_TRIM[i] + s * (th[i] - 90.0f) * PULSE_PER_DEGREE;
         }
     }
 }
