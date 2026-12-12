@@ -34,6 +34,12 @@ APPROACH_MAX = 40.0  # mm: never move further than this toward the wall without 
 APPROACH_TOL = 8.0   # mm: near enough
 REAR_SEARCH = 120.0  # mm: rear wall not felt at first -> back up at most this far (in APPROACH_MAX pieces)
 MIN_U = 15.0         # mm: moves shorter than this give no estimate (too noisy)
+REAR_THRESH = 110.0  # mA: rear probe contact threshold (150 elsewhere). exp2 run 151816: the rear contact is
+                     # caught 2-3 mm after the current starts rising (not late), but it jolts the body ~2x
+                     # harder than the front one, and the ruler read 10-45 mm more than the probe = the
+                     # body slid forward. Free-air noise there: 2 frames in a row reach at most +76 mA.
+REAR_FAST = 25.0     # mm/s out to SLOW_MARGIN short of where the wall should be, then the firmware's slow
+SLOW_MARGIN = 25.0   # speed (10 mm/s for R since the Dec 12 firmware fix, 20 before)
 NEAR_TOL = 10.0      # mm: after a return the gap must be <= near + this, else extra approach moves (no estimate)
 NEAR_FIX_MAX = 3     # at most this many extra approach moves per round trip
 OUTLIER = 0.30       # an estimate further than this from the median is dropped
@@ -91,14 +97,32 @@ class CornerCal:
         g = self.gains['front' if side == 'F' else 'rear']
         return (ext - g['b']) / g['a']
 
+    def move(self, d):
+        """walk(d) and update the gap we expect at the next stop (for the rear probe's fast phase)."""
+        real = self.walk(d)
+        if real is None:
+            self.expect = None
+        elif self.expect is not None:
+            sg = 1.0 if self.side == 'F' else -1.0
+            self.expect -= sg * math.copysign(abs(real), d)
+        return real
+
     def stop(self, side, label):
         """Probe the end wall standing still; record gap + odometry."""
-        r = self.bot.probe(side, max_mm=95, lift_mm=CAL_LIFT)      # slow all the way: most accurate
+        if side == 'R':
+            # softer, slower contact (see REAR_THRESH): fast only where the wall cannot be yet
+            g = self.gains['rear']
+            slow = 0.0 if self.expect is None else max(0.0, g['a'] * self.expect + g['b'] - SLOW_MARGIN)
+            r = self.bot.probe(side, thresh_ma=REAR_THRESH, max_mm=95, lift_mm=CAL_LIFT,
+                               v_fast=REAR_FAST, slow_from=slow)
+        else:
+            r = self.bot.probe(side, max_mm=95, lift_mm=CAL_LIFT)  # slow all the way: most accurate
         f = self.bot._frame()
         rec = dict(label=label, contact=int(r['contact']), ext=round(r['ext'], 1),
                    gap=round(self.gap(side, r['ext']), 1) if r['contact'] else None,
                    odo=(f['odo_x'], f['odo_y'], f['odo_yaw']), imu_yaw=round(f['imu_yaw'], 2),
                    frame=int(f['frame']) if 'frame' in f else None)
+        self.expect = rec['gap'] if r['contact'] else None
         if self.ruler is not None:
             rec['ruler'] = self.ruler(f'{side} {label}')
         self.stops.append(rec)
@@ -110,6 +134,7 @@ class CornerCal:
     def run_side(self, side):
         sg = 1.0 if side == 'F' else -1.0           # moving by +sg*d goes TOWARD the wall
         self.stops = []
+        self.side, self.expect = side, None
         if self.log is not None:
             self.log.ctx['cal'] = side
         try:
@@ -117,25 +142,25 @@ class CornerCal:
             moved = 0.0
             while not r['contact'] and side == 'R' and moved < REAR_SEARCH:
                 d = min(APPROACH_MAX, REAR_SEARCH - moved)
-                self.walk(-d)                     # back up toward the wall behind, probing every piece
+                self.move(-d)                     # back up toward the wall behind, probing every piece
                 moved += d
                 r = self.stop(side, 'search')
             if not r['contact']:
                 print(f'    cal {side}: no wall within reach, no calibration here')
                 return self.result(side, ok=False, why='no_wall')
             while r['gap'] > self.near + APPROACH_TOL:
-                self.walk(sg * min(APPROACH_MAX, r['gap'] - self.near))
+                self.move(sg * min(APPROACH_MAX, r['gap'] - self.near))
                 r = self.stop(side, 'approach')
                 if not r['contact']:
                     return self.result(side, ok=False, why='lost_on_approach')
             for i in range(self.n):
-                self.walk(-sg * self.step)        # away from the wall
+                self.move(-sg * self.step)        # away from the wall
                 far = self.stop(side, f'far{i + 1}')
                 if not far['contact']:            # out of reach (scale larger than assumed): come back
-                    self.walk(sg * self.step * 0.8)
+                    self.move(sg * self.step * 0.8)
                     self.step *= 0.8
                 else:
-                    self.walk(sg * max(MIN_U, far['gap'] - self.near))   # back to the near spot
+                    self.move(sg * max(MIN_U, far['gap'] - self.near))   # back to the near spot
                 r = self.stop(side, f'near{i + 1}')
                 # exp2 run 151816 (rear): the return fell short every time (rear probe under-reads the gap,
                 # the body slid while probing), the gap crept 35 -> 110 mm. Close the loop: walk in again
@@ -143,7 +168,7 @@ class CornerCal:
                 # (short, a different length than the calibration moves): the stop after one is 'resume'.
                 fixes = 0
                 while r['contact'] and r['gap'] > self.near + NEAR_TOL and fixes < NEAR_FIX_MAX:
-                    self.walk(sg * min(APPROACH_MAX, max(MIN_U, r['gap'] - self.near)))
+                    self.move(sg * min(APPROACH_MAX, max(MIN_U, r['gap'] - self.near)))
                     fixes += 1
                     r = self.stop(side, f'fix{i + 1}.{fixes}')
                     r['resume'] = 1

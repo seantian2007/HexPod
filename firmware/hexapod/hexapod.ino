@@ -383,6 +383,8 @@ void relax_all() {
 // IK checked (5 deg margin): lift 30..50, reach 0..70, x +20..-110.
 const float PROBE_V_LIFT = 50.0f;      // mm/s, up and down
 const float PROBE_V_OUT = 20.0f;       // mm/s, slow: 0.4 mm per frame, so contact is caught early
+const float PROBE_V_OUT_R = 10.0f;     // NEW (Dec 12): rear probe (L3 backward) slow speed. exp2 run 151816:
+                                       // its contact jolts the body ~2x harder than the front probe's (IMU)
 const float PROBE_V_FAST_MAX = 40.0f;  // NEW (X8): fastest allowed v_fast (0.8 mm per frame)
 const float PROBE_V_BACK = 70.0f;      // mm/s (X8: 50 -> 70, nothing to feel on the way back)
 const float PROBE_DX = 60.0f;          // mm, toe shift along x for sides A (+) and P (-)
@@ -584,7 +586,7 @@ struct Probe {
             }
             // two speeds (X8): fast while the wall cannot be near yet, slow where contact is expected.
             // Contact is checked at both speeds; a hit while fast just pushes ~0.4 mm more.
-            float v = ext < req.slow_from ? req.v_fast : PROBE_V_OUT;
+            float v = ext < req.slow_from ? req.v_fast : (req.side == 'R' ? PROBE_V_OUT_R : PROBE_V_OUT);
             float next = ext + v * (float)DT;
             if (next > req.max_mm) {
                 contact = false;
