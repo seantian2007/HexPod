@@ -1,0 +1,599 @@
+"""Offline back end (Dec 12): factor-graph smoothing of one lap from the raw log of exp3 / exp4.
+
+    python3 -m utils.backend logs/exp4_formal_<stamp>/                    # all ablations, vs x9_course.json
+    python3 -m utils.backend logs/exp4_formal_<stamp>/ --only full no_cal
+    python3 -m utils.backend logs/exp4_formal_<stamp>/ --truth ""          # no tape comparison
+
+Reads only the run folder (frames csv, events.jsonl, config.json, frontend_map.json), so the same
+log can be solved again with any set of factors (the ablations).
+
+Variables
+  x_k = (p_k, psi_k)   robot pose at every probe stop (body centre, mm; heading, rad)
+  l_w = (alpha_w, d_w) wall line w: points q with n(alpha_w) . q = d_w   (n = normal, pointing from
+                       the wall's left-hand side... simply: the unit vector alpha_w)
+  s_w                  walk scale on wall w (real / commanded, forward)
+Factors (residual / sigma)
+  odometry  R(psi_a)^T (p_b - p_a) - [ sum_w s_w u_w + strafe + turn shift ]   commanded motion u from the
+            50 Hz odometry between the two stops, rotated with the gyro; walking lateral = 0 (the
+            front end steers against the slip), strafes use STRAFE_SCALE_L / _R
+  gyro      psi_b - psi_a - (imu_yaw_b - imu_yaw_a)
+  contact   n_w . (p_k + R(psi_k) f) - d_w      f = touching toe's wall point in the body frame from the
+            probe line (side L / A / P: (x, SIDE_Y + gap); front F: (L1_X + gap, L1_Y))
+  slope     s_w - (A + B theta_w)              theta_w = mean floor slope of the walks on wall w
+  corner    s_w - s_hat                       every corner calibration of wall w (exp4)
+  anchor    x_0 = (0, 0, imu_yaw_0)
+  weak      s_w - 1  (sigma 0.5), so a wall with no scale information still has a solution
+Loop closure = data association: after the closing corner (event loop_closed, m corners) wall m-1 is
+wall 0 again and wall m is wall 1 (same line variables, same s).
+
+Ablations (each is a full solve):
+  full         everything
+  no_cal       without the corner-calibration factors
+  no_slope     without the slope prior (s from corner calibration + closure only)
+  no_closure   walls after the closing corner get their own variables
+  slope_only   no corner calibration, no closure
+  fixed_scale  every s_w held at ODO_SCALE (the pre-Nov-29 model), closure on
+Map = wall lines -> corners (consecutive walls intersected) -> wall lengths and turns, compared
+with the tape (x9_close conventions), with 1-sigma length errors from the covariance (Lambda^-1)
+and NEES = mean (error / sigma)^2 over the walls (about 1 if the sigmas are honest).
+"""
+import argparse
+import csv
+import glob
+import json
+import math
+import os
+
+import numpy as np
+
+import x9_close
+
+ABLATIONS = {
+    'full': dict(cal=True, slope=True, closure=True, fixed=False),
+    'no_cal': dict(cal=False, slope=True, closure=True, fixed=False),
+    'no_slope': dict(cal=True, slope=False, closure=True, fixed=False),
+    'no_closure': dict(cal=True, slope=True, closure=False, fixed=False),
+    'slope_only': dict(cal=False, slope=True, closure=False, fixed=False),
+    'fixed_scale': dict(cal=False, slope=False, closure=True, fixed=True),
+}
+# noise model (mm, deg): from the X5 / X8 / X9 statistics
+SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
+SIG_FRONT = 5.0         # front contact (X8a residual std 5)
+SIG_ODO_ALONG = 0.03    # share of the forward distance not explained by s_w (within-wall s 2-3 %)
+SIG_ODO_BACK = 0.08     # extra for walking backward (different scale)
+SIG_ODO_LAT = 0.15      # share of the forward distance, sideways (slip left after the EKF steering)
+SIG_STRAFE = 0.30       # share of a strafe
+SIG_ODO_MIN = 3.0
+SIG_TURN_SHIFT = 25.0   # mm, turn shift (X3: 36-54 mm per right turn, compensated, scatter ~20)
+SIG_GYRO = 0.3          # deg per segment + 1 % of the turn
+SIG_CAL_MIN = 0.02      # floor on a corner calibration's sigma
+SIG_CAL_ONE = 0.08      # a calibration with a single move
+SIG_WEAK = 0.5
+MAX_LIFT_CONTACT = 55   # side contacts from higher (wall-height) probes creep: not used
+
+
+def wrap(a):
+    return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+def rot(t):
+    c, s = math.cos(t), math.sin(t)
+    return np.array([[c, -s], [s, c]])
+
+
+# ---------------------------------------------------------------- loading
+def load_run(folder):
+    cfg = json.load(open(os.path.join(folder, 'config.json')))
+    evs = [json.loads(l) for l in open(os.path.join(folder, 'events.jsonl')) if l.strip()]
+    fpath = cfg.get('frames')
+    if not fpath or not os.path.exists(os.path.join(folder, os.path.basename(fpath))):
+        cands = [p for p in glob.glob(os.path.join(folder, '*.csv')) if os.path.basename(p)[:8].isdigit()]
+        fpath = cands[0] if cands else None
+    else:
+        fpath = os.path.join(folder, os.path.basename(fpath))
+    if fpath is None:
+        raise SystemExit(f'{folder}: no frame log (<date>_<time>.csv)')
+    cols = ('frame', 'vx', 'vy', 'w', 'odo_x', 'odo_y', 'odo_yaw', 'imu_yaw', 'ax', 'probe')
+    data = {c: [] for c in cols}
+    with open(fpath) as fh:
+        for r in csv.DictReader(fh):
+            try:
+                vals = [float(r[c]) for c in cols]
+            except (KeyError, ValueError, TypeError):
+                continue
+            for c, v in zip(cols, vals):
+                data[c].append(v)
+    F = {c: np.array(v) for c, v in data.items()}
+    fmap = {}
+    try:
+        fmap = json.load(open(os.path.join(folder, 'frontend_map.json')))
+    except FileNotFoundError:
+        pass
+    return cfg, evs, F, fmap
+
+
+class Frames:
+    def __init__(self, F):
+        self.F = F
+        self.n = len(F['frame'])
+        self.idx = {int(f): i for i, f in enumerate(F['frame'])}
+        yaw = F['imu_yaw'].copy()
+        bad = np.isnan(yaw)
+        if bad.any():                         # before the gyro bias is ready: commanded yaw
+            yaw[bad] = F['odo_yaw'][bad]
+        self.yaw = yaw
+
+    def row(self, frame):
+        """Row of this frame number, or of the nearest earlier one received."""
+        if frame in self.idx:
+            return self.idx[frame]
+        fr = self.F['frame']
+        k = int(np.searchsorted(fr, frame, side='right')) - 1
+        return max(0, k)
+
+
+# ---------------------------------------------------------------- problem
+class Graph:
+    def __init__(self):
+        self.n = 0
+        self.eps = []
+        self.factors = []          # (idx array, fn(x_sub) -> residual array, sigma array, kind)
+
+    def var(self, size, eps):
+        i = self.n
+        self.n += size
+        self.eps += [eps] * size
+        return list(range(i, i + size))
+
+    def add(self, idx, fn, sigma, kind):
+        self.factors.append((np.array(idx), fn, np.atleast_1d(np.array(sigma, float)), kind))
+
+    def solve(self, x0, iters=30, verbose=False):
+        x = x0.copy()
+        eps = np.array(self.eps)
+        lam = 1e-6
+        cost = self.cost(x)
+        for it in range(iters):
+            H = np.zeros((self.n, self.n))
+            g = np.zeros(self.n)
+            for idx, fn, sig, _ in self.factors:
+                xs = x[idx]
+                r0 = np.atleast_1d(fn(xs)) / sig
+                J = np.empty((len(r0), len(idx)))
+                for j in range(len(idx)):
+                    xp = xs.copy()
+                    xp[j] += eps[idx[j]]
+                    J[:, j] = (np.atleast_1d(fn(xp)) / sig - r0) / eps[idx[j]]
+                H[np.ix_(idx, idx)] += J.T @ J
+                g[idx] += J.T @ r0
+            self.H = H
+            while True:
+                try:
+                    dx = np.linalg.solve(H + lam * np.diag(np.diag(H) + 1e-9), -g)
+                except np.linalg.LinAlgError:
+                    lam *= 10
+                    continue
+                xn = x + dx
+                cn = self.cost(xn)
+                if cn <= cost or lam > 1e6:
+                    break
+                lam *= 10
+            step = np.max(np.abs(dx / np.maximum(eps * 1e3, 1e-9)))
+            x, cost = xn, cn
+            lam = max(lam / 10, 1e-9)
+            if verbose:
+                print(f'    iter {it}: cost {cost:.1f}')
+            if step < 1e-3:
+                break
+        return x, cost
+
+    def cost(self, x):
+        c = 0.0
+        for idx, fn, sig, _ in self.factors:
+            r = np.atleast_1d(fn(x[idx])) / sig
+            c += float(r @ r)
+        return c
+
+    def covariance(self):
+        H = self.H
+        return np.linalg.pinv(H + 1e-12 * np.eye(len(H)))
+
+
+def build(cfg, evs, F, fmap, abl, verbose=False):
+    fr = Frames(F)
+    rc = cfg.get('robot', {})
+    side_y = cfg.get('x9', {}).get('SIDE_Y', 260.4)
+    l1x, l1y = cfg.get('x8', {}).get('L1_X', 225.5), cfg.get('x9', {}).get('L1_Y', 130.2)
+    p_slope, p_off = rc.get('PROBE_SLOPE', 0.89), rc.get('PROBE_OFFSET', 20.0)
+    pdx = rc.get('PROBE_DX', 60.0)
+    gains = cfg.get('probe_gain') or {'front': {'a': 1.0, 'b': 27.0}}
+    fa, fb = gains['front']['a'], gains['front']['b']
+    sm = cfg.get('slope_model') or {'A': 1.03, 'B': 0.16, 'sigma': 0.06}
+    sl, sr = rc.get('STRAFE_SCALE_L', 0.6), rc.get('STRAFE_SCALE_R', 0.83)
+    shift_r = rc.get('TURN_SHIFT_R', [-37.5, -50.0])
+    odo_fixed = rc.get('ODO_SCALE', 0.955)
+
+    # loop closure: wall index mapping
+    closed = [e for e in evs if e.get('ev') == 'loop_closed']
+    m = closed[0]['corners'] if closed else None
+
+    def wmap(w):
+        if abl['closure'] and m is not None and w >= m - 1:
+            return w - (m - 1)
+        return w
+
+    # wall index as a function of frame (turn_start events)
+    ts = sorted(e['frame'] for e in evs if e.get('ev') == 'turn_start' and e.get('frame') is not None)
+
+    def wall_at(frame):
+        return int(np.searchsorted(np.array(ts), frame, side='right')) if ts else 0
+
+    # ---- contacts (not from calibration blocks)
+    probes = [e for e in evs if e.get('ev') == 'probe' and e.get('frame') is not None]
+    contacts = []
+    skip = set()
+    for i, e in enumerate(probes):
+        if i in skip or not e['contact'] or e.get('cal'):
+            continue
+        s = e['side']
+        if s in ('L', 'A', 'P'):
+            if (e.get('lift') or 50) > MAX_LIFT_CONTACT:
+                continue
+            g = (e['ext'] - p_off) / p_slope
+            x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
+            contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=(x, side_y + g), sig=SIG_SIDE, side=s))
+        elif s == 'F':
+            nxt = probes[i + 1] if i + 1 < len(probes) else None
+            if nxt and nxt['side'] == 'F' and not nxt.get('cal'):
+                skip.add(i + 1)
+                if nxt['contact']:          # confirmed by the second probe: use the second
+                    g = (nxt['ext'] - fb) / fa
+                    contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=(l1x + g, l1y),
+                                         sig=SIG_FRONT, side='F'))
+    contacts.sort(key=lambda c: c['frame'])
+    if len(contacts) < 3:
+        raise SystemExit('fewer than 3 usable contacts in this log')
+
+    # ---- stops: one pose per contact frame, merged while the robot did not move
+    stops = []
+    for c in contacts:
+        r = fr.row(c['frame'])
+        if stops:
+            r0 = stops[-1]['row']
+            still = (abs(F['odo_x'][r] - F['odo_x'][r0]) + abs(F['odo_y'][r] - F['odo_y'][r0]) < 0.5
+                     and abs(fr.yaw[r] - fr.yaw[r0]) < 0.3)
+            if still:
+                stops[-1]['contacts'].append(c)
+                continue
+        stops.append(dict(row=r, frame=c['frame'], contacts=[c]))
+
+    # ---- motion between consecutive stops
+    segs = []
+    for a_, b_ in zip(stops, stops[1:]):
+        ia, ib = a_['row'], b_['row']
+        u = {}                               # wall -> [fwd x, fwd y, |fwd|, |back|]
+        strafe = np.zeros(2)
+        lat_tot = 0.0
+        y0 = fr.yaw[ia]
+        turn_max = 0.0
+        for t in range(ia + 1, ib + 1):
+            dxw = F['odo_x'][t] - F['odo_x'][t - 1]
+            dyw = F['odo_y'][t] - F['odo_y'][t - 1]
+            oy = math.radians(F['odo_yaw'][t - 1])
+            bx = math.cos(oy) * dxw + math.sin(oy) * dyw
+            by = -math.sin(oy) * dxw + math.cos(oy) * dyw
+            d = math.radians(fr.yaw[t - 1] - y0)
+            c, s = math.cos(d), math.sin(d)
+            walking = abs(F['vx'][t]) > 1e-3 or abs(bx) > abs(by)
+            if abs(bx) > 1e-6 and walking:
+                w = wmap(wall_at(F['frame'][t]))
+                v = u.setdefault(w, [0.0, 0.0, 0.0, 0.0])
+                v[0] += c * bx
+                v[1] += s * bx
+                v[2 if bx > 0 else 3] += abs(bx)
+            elif abs(by) > 1e-6:
+                k = sl if by > 0 else sr
+                strafe += k * np.array([-s * by, c * by])
+                lat_tot += abs(by)
+            turn_max = max(turn_max, abs(fr.yaw[t] - y0))
+        dyaw = fr.yaw[ib] - fr.yaw[ia]
+        segs.append(dict(u=u, strafe=strafe, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0))
+
+    # ---- wall slopes from the follower's walk rows
+    slopes = {}
+    for e in evs:
+        if e.get('ev') == 'step' and e.get('step_ev') == 'walk' and e.get('slope') is not None and not e.get('cal'):
+            slopes.setdefault(wmap(e['wall']), []).append(e['slope'])
+
+    # ---- variables
+    G = Graph()
+    P = [G.var(3, 1e-3) for _ in stops]           # px, py (mm), psi (rad)
+    walls = sorted({c['wall'] for c in contacts})
+    scale_walls = sorted({w for sg in segs for w in sg['u']} | set(walls))
+    WL = {w: G.var(2, 1e-6) for w in walls}       # alpha (rad), d (mm): eps per var below
+    for w in walls:
+        G.eps[WL[w][1]] = 1e-3
+    S = {w: G.var(1, 1e-6)[0] for w in scale_walls}
+
+    # ---- initial values: dead reckoning with the prior scales
+    x0 = np.zeros(G.n)
+    s0 = {}
+    for w in scale_walls:
+        th = np.mean(slopes[w]) if slopes.get(w) else 0.0
+        s0[w] = odo_fixed if abl['fixed'] else sm['A'] + sm['B'] * th
+        x0[S[w]] = s0[w]
+    p = np.zeros(2)
+    psi = math.radians(fr.yaw[stops[0]['row']])
+    for k, st in enumerate(stops):
+        x0[P[k]] = [p[0], p[1], psi]
+        if k < len(segs):
+            sg = segs[k]
+            loc = sum((s0[w] * np.array(v[:2]) for w, v in sg['u'].items()), np.zeros(2)) + sg['strafe']
+            p = p + rot(psi) @ loc
+            psi = psi + math.radians(sg['dyaw'])
+    fm_walls = {w['n']: w for w in (fmap.get('walls') or [])}
+    for w in walls:
+        cs = [(k, c) for k, st in enumerate(stops) for c in st['contacts'] if c['wall'] == w]
+        yaw = None
+        for raw_w, fw in fm_walls.items():
+            if wmap(raw_w) == w and fw.get('yaw') is not None:
+                yaw = math.radians(fw['yaw'])
+                break
+        if yaw is None:
+            yaw = x0[P[cs[0][0]][2]]
+        al = yaw + math.pi / 2                     # wall on the left: normal = heading + 90
+        pts = []
+        for k, c in cs:
+            px, py, ps = x0[P[k]]
+            q = np.array([px, py]) + rot(ps) @ np.array(c['f'])
+            pts.append(q)
+        nvec = np.array([math.cos(al), math.sin(al)])
+        x0[WL[w]] = [al, float(np.mean([nvec @ q for q in pts]))]
+
+    # ---- factors
+    st0 = P[0]
+    psi0 = x0[st0[2]]
+    G.add(st0, lambda v, psi0=psi0: np.array([v[0], v[1], 10 * wrap(v[2] - psi0)]), [1.0, 1.0, 10 * 1e-3], 'anchor')
+    for k, sg in enumerate(segs):
+        ws = sorted(sg['u'])
+        idx = P[k] + P[k + 1] + [S[w] for w in ws]
+        U = [np.array(sg['u'][w][:2]) for w in ws]
+        fwd = sum(sg['u'][w][2] for w in ws)
+        back = sum(sg['u'][w][3] for w in ws)
+        sx = SIG_ODO_MIN + SIG_ODO_ALONG * fwd + SIG_ODO_BACK * back + SIG_STRAFE * sg['lat'] * 0.5
+        sy = SIG_ODO_MIN + SIG_ODO_LAT * (fwd + back) + SIG_STRAFE * sg['lat']
+        turned, dyaw = sg['turned'], sg['dyaw']
+        if turned:
+            sx, sy = math.hypot(sx, SIG_TURN_SHIFT), math.hypot(sy, SIG_TURN_SHIFT)
+        strafe = sg['strafe']
+
+        def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw):
+            pa, psa, pb, psb = v[0:2], v[2], v[3:5], v[5]
+            pred = strafe.copy()
+            for j in range(n):
+                pred = pred + v[6 + j] * U[j]
+            if turned and dyaw < 0:               # right turn: the body centre shifts (x3_odo)
+                k_ = abs(dyaw) / 90.0
+                # the shift is not in the commanded odometry; the follower's walk back (undo_turn_shift)
+                # is, so the two cancel when the shift is as calibrated
+                pred = pred + np.array(shift_r) * k_
+            return rot(psa).T @ (pb - pa) - pred
+        G.add(idx, odo, [sx, sy], 'odo')
+        sgy = math.radians(SIG_GYRO + 0.01 * abs(dyaw))
+        G.add([P[k][2], P[k + 1][2]], lambda v, d=math.radians(dyaw): wrap(v[1] - v[0] - d), sgy, 'gyro')
+    for k, st in enumerate(stops):
+        for c in st['contacts']:
+            f = np.array(c['f'])
+
+            def con(v, f=f):
+                q = v[0:2] + rot(v[2]) @ f
+                return math.cos(v[3]) * q[0] + math.sin(v[3]) * q[1] - v[4]
+            G.add(P[k] + WL[c['wall']], con, c['sig'], 'contact')
+    n_slope = n_cal = 0
+    for w in scale_walls:
+        if abl['fixed']:
+            G.add([S[w]], lambda v, s=odo_fixed: v[0] - s, 1e-4, 'fixed')
+            continue
+        G.add([S[w]], lambda v: v[0] - 1.0, SIG_WEAK, 'weak')
+        if abl['slope'] and slopes.get(w):
+            th = float(np.mean(slopes[w]))
+            G.add([S[w]], lambda v, s=sm['A'] + sm['B'] * th: v[0] - s, sm.get('sigma') or 0.06, 'slope')
+            n_slope += 1
+    if abl['cal'] and not abl['fixed']:
+        for e in evs:
+            if e.get('ev') == 'cal_result' and e.get('ok') and e.get('s_fwd') is not None:
+                w = wmap(e['wall'])
+                if w not in S:
+                    continue
+                sig = max(e['sem'], SIG_CAL_MIN) if e.get('sem') else SIG_CAL_ONE
+                G.add([S[w]], lambda v, s=e['s_fwd']: v[0] - s, sig, 'cal')
+                n_cal += 1
+    info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
+                n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
+    raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
+    return G, x0, dict(P=P, WL=WL, S=S, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls), info
+
+
+# ---------------------------------------------------------------- map from the solution
+def wall_line(x, WL, w):
+    al, d = x[WL[w][0]], x[WL[w][1]]
+    yaw = math.degrees(al) - 90.0                 # heading of the robot along the wall
+    off = d                                       # n . q = d, n = left normal of yaw = (cos al, sin al)
+    return yaw, off
+
+
+def lap(x, V):
+    """Polygon of walls 1..m-1 in x9_close.lap_polygon conventions: (L, a, theta1, c0), or None.
+    Closed lap (m corners): raw walls 0..m; with closure wall m-1 = wall 0 and wall m = wall 1.
+    Not closed: every wall 0..last, the lengths of walls 1..last-1."""
+    WL, wm, m = V['WL'], V['wmap'], V['m']
+    last = m if m is not None else max(V['raw_walls'])
+    seq = [wm(k) for k in range(last + 1)]
+    if any(w not in WL for w in seq):
+        return None
+    lines = [wall_line(x, WL, w) for w in seq]
+    cs = [x9_close.intersect(lines[k], lines[k + 1]) for k in range(len(lines) - 1)]
+    if len(cs) < 2 or any(c is None for c in cs):
+        return None
+    L = [math.dist(cs[i - 1], cs[i]) for i in range(1, len(cs))]
+    a = [x9_close.wrap(lines[i + 1][0] - lines[i][0]) for i in range(1, len(lines) - 1)]
+    return L, a, lines[1][0], cs[0]
+
+
+def report_one(name, G, x0, V, info, truth, verbose):
+    x, cost = G.solve(x0, verbose=verbose)
+    res = dict(ablation=name, cost=round(cost, 1), n_factors=info['n_factors'], n_cal=info['n_cal'],
+               n_slope=info['n_slope'], scales={str(w): round(float(x[i]), 4) for w, i in V['S'].items()})
+    lp = lap(x, V)
+    if lp is None:
+        res['error'] = 'no closed polygon of walls'
+        return res, x
+    L, a, th1, c0 = lp
+    res.update(L=[round(v, 1) for v in L], turns=[round(v, 2) for v in a])
+    # 1-sigma of each length from the covariance (numeric gradient of L(x))
+    try:
+        C = G.covariance()
+        grad = np.zeros((len(L), G.n))
+        for j in sorted({i for w in V['WL'].values() for i in w}):   # L depends on the wall lines only
+            xp = x.copy()
+            xp[j] += G.eps[j]
+            lp2 = lap(xp, V)
+            if lp2:
+                grad[:, j] = (np.array(lp2[0]) - np.array(L)) / G.eps[j]
+        sig = [math.sqrt(max(0.0, g @ C @ g)) for g in grad]
+        res['L_sigma'] = [round(v, 1) for v in sig]
+    except Exception as e:
+        res['L_sigma_error'] = str(e)
+    if truth:
+        tL, ta, names = x9_close.truth_polygon(truth)
+        n = min(len(L), len(tL))
+        c = x9_close.compare(L[:n], a[:n], tL[:n], ta[:n])
+        res['names'] = names[:n]
+        res['len_err_pct'] = [round(v, 1) for v in c['len_err_pct']]
+        res['len_rms_pct'] = round(c['len_rms_pct'], 2)
+        res['turn_rms'] = round(c['turn_rms'], 2)
+        if V['m'] is not None and n == len(tL):
+            ce = x9_close.corner_errors(x9_close.polygon_points(c0, th1, L, a)[:-1],
+                                        x9_close.polygon_points((0, 0), 0, tL, ta)[:-1])
+            res['corner_rms_cm'] = round(math.sqrt(sum(e * e for e in ce) / len(ce)) / 10, 2)
+        if res.get('L_sigma'):
+            z = [(L[i] - tL[i]) / max(res['L_sigma'][i], 1e-6) for i in range(n)]
+            res['nees'] = round(sum(v * v for v in z) / n, 2)
+    res['_poly'] = (c0, th1, L, a)
+    return res, x
+
+
+def frontend_result(fmap, truth):
+    """The front end's own map (x9 dead reckoning + probes, and x9_close's closure correction)."""
+    walls = [w for w in (fmap.get('walls') or []) if w.get('yaw') is not None and w.get('pts')]
+    if len(walls) < 4:
+        return []
+    out = []
+    L, t, th1, c0 = x9_close.lap_polygon(walls)
+    variants = [('frontend_raw', L, t)]
+    if fmap.get('closed'):
+        r = x9_close.close_loop(L, t, th1)
+        variants.append(('frontend_closure', r['L'], r['a']))
+    for name, LL, aa in variants:
+        res = dict(ablation=name, L=[round(v, 1) for v in LL], turns=[round(v, 2) for v in aa])
+        if truth:
+            tL, ta, names = x9_close.truth_polygon(truth)
+            n = min(len(LL), len(tL))
+            c = x9_close.compare(LL[:n], aa[:n], tL[:n], ta[:n])
+            res.update(names=names[:n], len_err_pct=[round(v, 1) for v in c['len_err_pct']],
+                       len_rms_pct=round(c['len_rms_pct'], 2), turn_rms=round(c['turn_rms'], 2))
+            if fmap.get('closed') and n == len(tL):
+                ce = x9_close.corner_errors(x9_close.polygon_points(c0, th1, LL, aa)[:-1],
+                                            x9_close.polygon_points((0, 0), 0, tL, ta)[:-1])
+                res['corner_rms_cm'] = round(math.sqrt(sum(e * e for e in ce) / len(ce)) / 10, 2)
+        res['_poly'] = (c0, th1, LL, aa)
+        out.append(res)
+    return out
+
+
+def plot(path, results, truth):
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+
+    def framed(P):
+        (x0, y0), (x1, y1) = P[0], P[1]
+        ang = math.atan2(y1 - y0, x1 - x0)
+        c, s = math.cos(-ang), math.sin(-ang)
+        return [(((x - x0) * c - (y - y0) * s) / 10, ((x - x0) * s + (y - y0) * c) / 10) for x, y in P]
+    fig, ax = plt.subplots(figsize=(7, 7), dpi=150)
+    if truth:
+        tL, ta, _ = x9_close.truth_polygon(truth)
+        ax.plot(*zip(*framed(x9_close.polygon_points((0, 0), 0, tL, ta))), color='#222', lw=3, label='tape')
+    colors = ['#257de0', '#f47230', '#2a9d55', '#9b51e0', '#d6336c', '#888', '#c9a227', '#17a2b8']
+    for r, col in zip(results, colors):
+        if '_poly' not in r:
+            continue
+        c0, th1, L, a = r['_poly']
+        lab = r['ablation'] + (f" ({r['len_rms_pct']:.1f}%)" if 'len_rms_pct' in r else '')
+        ax.plot(*zip(*framed(x9_close.polygon_points(c0, th1, L, a))), color=col, lw=1.4,
+                ls='-' if r['ablation'] == 'full' else '--', label=lab)
+    ax.set_aspect('equal')
+    ax.grid(alpha=.25)
+    ax.set_xlabel('cm (x = along the first wall after corner 0)')
+    ax.legend(fontsize=7)
+    fig.tight_layout()
+    fig.savefig(path)
+    return path
+
+
+def report(folder, truth='x9_course.json', only=None, verbose=False):
+    cfg, evs, F, fmap = load_run(folder)
+    tr = json.load(open(truth)) if truth and os.path.exists(truth) else None
+    results = frontend_result(fmap, tr)
+    for name, abl in ABLATIONS.items():
+        if only and name not in only:
+            continue
+        G, x0, V, info = build(cfg, evs, F, fmap, abl)
+        if name == 'full' or (only and len(only) == 1):
+            print(f"back end: {info['stops']} poses, {info['contacts']} contacts, walls {info['walls']}, "
+                  f"{info['n_vars']} variables, {info['n_factors']} factors, slope priors {info['n_slope']}, "
+                  f"corner calibrations {info['n_cal']}, loop closed at corner {info['closed_at']}")
+        r, x = report_one(name, G, x0, V, info, tr, verbose)
+        results.append(r)
+    # table
+    print(f"\n{'map':>17} {'len rms %':>9} {'turn rms':>8} {'corner cm':>9} {'NEES':>6}  wall length errors %")
+    for r in results:
+        f = lambda k, fmt: (format(r[k], fmt) if r.get(k) is not None else '-')
+        errs = ' '.join(f'{v:+5.1f}' for v in r.get('len_err_pct', []))
+        print(f"{r['ablation']:>17} {f('len_rms_pct', '9.1f'):>9} {f('turn_rms', '8.1f'):>8} "
+              f"{f('corner_rms_cm', '9.1f'):>9} {f('nees', '6.2f'):>6}  {errs}"
+              + (f"  ({r['error']})" if r.get('error') else ''))
+    full = next((r for r in results if r['ablation'] == 'full'), None)
+    if full and full.get('L'):
+        print('\nfull back end, wall lengths (cm) +- 1 sigma' + (', tape' if tr else '') + ':')
+        names = full.get('names') or [str(i + 1) for i in range(len(full['L']))]
+        tL = x9_close.truth_polygon(tr)[0] if tr else None
+        for i, L in enumerate(full['L']):
+            sg = full.get('L_sigma', [None] * len(full['L']))[i]
+            print(f"  {names[i] if i < len(names) else i + 1:>4}: {L / 10:6.1f}" + (f" +- {sg / 10:4.1f}" if sg else '')
+                  + (f"   tape {tL[i] / 10:5.1f}" if tL and i < len(tL) else ''))
+        print('  scales s_w: ' + ', '.join(f'{w}:{s:.3f}' for w, s in full['scales'].items()))
+    png = plot(os.path.join(folder, 'backend_maps.png'), results, tr)
+    out = [{k: v for k, v in r.items() if k != '_poly'} for r in results]
+    with open(os.path.join(folder, 'backend.json'), 'w') as fh:
+        json.dump(out, fh, indent=1)
+    print(f'\nback end results -> {folder}/backend.json' + (f', {png}' if png else ''))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description='offline factor-graph back end on an exp3 / exp4 run folder')
+    ap.add_argument('folder')
+    ap.add_argument('--truth', default='x9_course.json', help='course tape json ("" = none)')
+    ap.add_argument('--only', nargs='*', choices=list(ABLATIONS), help='only these ablations')
+    ap.add_argument('-v', action='store_true', help='print the solver iterations')
+    a = ap.parse_args()
+    report(a.folder.rstrip('/'), a.truth or None, a.only, a.v)
+
+
+if __name__ == '__main__':
+    main()

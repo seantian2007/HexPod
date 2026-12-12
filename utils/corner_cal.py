@@ -1,0 +1,178 @@
+"""Corner scale calibration (Dec 12 experiment): measure a wall's walk scale s with a probe leg
+used as a ruler against the wall ahead (front leg L1, side F) or behind (rear leg L3, side R).
+
+Idea (lecture 2, section 1): the probe reads the distance to a wall to ~3-5 mm, independent of
+how the feet slip. Step away from the wall, probe, step back toward it, probe: the change of the
+probed gap is the REAL step, the odometry gives the COMMANDED step, so
+        s = real / commanded = -sgn * (gap_after - gap_before) / u_x
+with u_x = commanded body-x motion (from the robot's odometry, mm) and sgn = +1 when the wall is
+ahead (F), -1 when it is behind (R). Every move between two probes gives one estimate of s; the n
+round trips give ~2n estimates; forward moves (u_x > 0, the direction the robot walks along the
+wall) and backward moves are kept apart (they differ, X3: backward ~0.9 of forward).
+
+Used at a concave (right) corner, Sean's rule:
+  * before the right turn: front leg on the wall ahead -> s of the wall being finished (s_end)
+  * after the turn: rear leg on the wall just left (now behind) -> s of the new wall (s_start)
+  * the new wall's s = both merged if it also ends in a right turn, else its s_start only.
+
+    cal = CornerCal(bot, walk, n=4)          # walk(dist) = the follower's heading-holding walk
+    res = cal.run('F')                       # dict(s_fwd, sd_fwd, n_fwd, s_back, ..., stops, last_gap)
+"""
+import math
+import statistics
+
+from utils.calib import probe_gain
+
+CAL_N = 4            # round trips (away + back) per calibration: sigma_s ~ 7.7 % / sqrt(2n) .. / sqrt(n)
+CAL_STEP = 40.0      # mm (real, slope-scale estimate) per move away from the wall. Reach: front probe sees
+                     # gap <= 95 - 27 = 68 mm, so near (12) + step * s (<= 1.25) must stay below ~65
+CAL_NEAR = 12.0      # mm: gap at the near stop (toe to wall)
+CAL_LIFT = 30.0      # mm: probe lift (as x8_follow's front probe)
+APPROACH_MAX = 40.0  # mm: never move further than this toward the wall without probing
+APPROACH_TOL = 8.0   # mm: near enough
+REAR_SEARCH = 120.0  # mm: rear wall not felt at first -> back up at most this far (in APPROACH_MAX pieces)
+MIN_U = 15.0         # mm: moves shorter than this give no estimate (too noisy)
+OUTLIER = 0.30       # an estimate further than this from the median is dropped
+
+
+def body_u(o0, o1):
+    """Commanded motion between two odometry readings (odo_x, odo_y, odo_yaw), in the body frame
+    of the first one: (u_x forward, u_y left), mm."""
+    dx, dy = o1[0] - o0[0], o1[1] - o0[1]
+    c, s = math.cos(math.radians(o0[2])), math.sin(math.radians(o0[2]))
+    return c * dx + s * dy, -s * dx + c * dy
+
+
+def summarize(vals):
+    """Robust mean of scale estimates: drop those > OUTLIER from the median. dict(s, sd, sem, n, dropped)."""
+    if not vals:
+        return dict(s=None, sd=None, sem=None, n=0, dropped=0)
+    med = statistics.median(vals)
+    keep = [v for v in vals if abs(v - med) <= OUTLIER]
+    s = statistics.mean(keep)
+    sd = statistics.stdev(keep) if len(keep) > 1 else None
+    return dict(s=s, sd=sd, sem=sd / math.sqrt(len(keep)) if sd is not None else None,
+                n=len(keep), dropped=len(vals) - len(keep))
+
+
+def merge(a, b, floor=0.02):
+    """Inverse-variance merge of two calibration results (dicts with s, sem). Either may be None."""
+    ok = [x for x in (a, b) if x and x.get('s') is not None]
+    if not ok:
+        return None
+    if len(ok) == 1:
+        return dict(s=ok[0]['s'], sem=max(ok[0]['sem'] or floor, floor), parts=1)
+    w = [1.0 / max(x['sem'] or floor, floor) ** 2 for x in ok]
+    s = sum(wi * x['s'] for wi, x in zip(w, ok)) / sum(w)
+    return dict(s=s, sem=1.0 / math.sqrt(sum(w)), parts=2)
+
+
+class CornerCal:
+    def __init__(self, bot, walk, run=None, n=CAL_N, step=CAL_STEP, near=CAL_NEAR, ruler=None, between=None):
+        """walk(dist): heading-holding walk, + forward, returns the real mm (estimate).
+        run: RunLog (or None). ruler(label) -> mm or None: ask a person for the true gap (exp2).
+        between(): called after every round trip (exp4: side probe, strafe back to the wall on the
+        left if the back-and-forth walking slipped away from it); True = it moved the robot."""
+        self.bot, self.walk, self.log = bot, walk, run
+        self.between = between
+        self.n, self.step, self.near = n, step, near
+        self.ruler = ruler
+        self.gains = probe_gain()
+
+    def _ev(self, kind, **kw):
+        if self.log is not None:
+            self.log.ev(kind, **kw)
+
+    def gap(self, side, ext):
+        g = self.gains['front' if side == 'F' else 'rear']
+        return (ext - g['b']) / g['a']
+
+    def stop(self, side, label):
+        """Probe the end wall standing still; record gap + odometry."""
+        r = self.bot.probe(side, max_mm=95, lift_mm=CAL_LIFT)      # slow all the way: most accurate
+        f = self.bot._frame()
+        rec = dict(label=label, contact=int(r['contact']), ext=round(r['ext'], 1),
+                   gap=round(self.gap(side, r['ext']), 1) if r['contact'] else None,
+                   odo=(f['odo_x'], f['odo_y'], f['odo_yaw']), imu_yaw=round(f['imu_yaw'], 2),
+                   frame=int(f['frame']) if 'frame' in f else None)
+        if self.ruler is not None:
+            rec['ruler'] = self.ruler(f'{side} {label}')
+        self.stops.append(rec)
+        self._ev('cal_stop', side=side, **{k: v for k, v in rec.items() if k != 'odo'}, odo=list(rec['odo']))
+        g = f"gap {rec['gap']:.1f} mm" if rec['contact'] else 'no contact'
+        print(f'    cal {side} {label:9s} ext {rec["ext"]:5.1f}  {g}')
+        return rec
+
+    def run_side(self, side):
+        sg = 1.0 if side == 'F' else -1.0           # moving by +sg*d goes TOWARD the wall
+        self.stops = []
+        if self.log is not None:
+            self.log.ctx['cal'] = side
+        try:
+            r = self.stop(side, 'start')
+            moved = 0.0
+            while not r['contact'] and side == 'R' and moved < REAR_SEARCH:
+                d = min(APPROACH_MAX, REAR_SEARCH - moved)
+                self.walk(-d)                     # back up toward the wall behind, probing every piece
+                moved += d
+                r = self.stop(side, 'search')
+            if not r['contact']:
+                print(f'    cal {side}: no wall within reach, no calibration here')
+                return self.result(side, ok=False, why='no_wall')
+            while r['gap'] > self.near + APPROACH_TOL:
+                self.walk(sg * min(APPROACH_MAX, r['gap'] - self.near))
+                r = self.stop(side, 'approach')
+                if not r['contact']:
+                    return self.result(side, ok=False, why='lost_on_approach')
+            for i in range(self.n):
+                self.walk(-sg * self.step)        # away from the wall
+                far = self.stop(side, f'far{i + 1}')
+                if not far['contact']:            # out of reach (scale larger than assumed): come back
+                    self.walk(sg * self.step * 0.8)
+                    r = self.stop(side, f'near{i + 1}')
+                    self.step *= 0.8
+                    if not r['contact']:
+                        break
+                    continue
+                self.walk(sg * max(MIN_U, far['gap'] - self.near))   # back to the near spot (no creep)
+                r = self.stop(side, f'near{i + 1}')
+                if not r['contact']:
+                    break
+                if self.between is not None and i < self.n - 1 and self.between():
+                    r = self.stop(side, f'resume{i + 1}')   # a strafe is not a calibration move:
+                    r['resume'] = 1                          # no estimate from near -> resume
+                    if not r['contact']:
+                        break
+            return self.result(side, ok=True)
+        finally:
+            if self.log is not None:
+                self.log.ctx.pop('cal', None)
+
+    def result(self, side, ok, why=None):
+        sg = 1.0 if side == 'F' else -1.0
+        fwd, back, pairs = [], [], []
+        for a, b in zip(self.stops, self.stops[1:]):
+            if not (a['contact'] and b['contact']) or b.get('resume'):
+                continue
+            ux, uy = body_u(a['odo'], b['odo'])
+            if abs(ux) < MIN_U:
+                continue
+            s = -sg * (b['gap'] - a['gap']) / ux
+            pairs.append(dict(ux=round(ux, 1), uy=round(uy, 1), dgap=round(b['gap'] - a['gap'], 1), s=round(s, 4)))
+            (fwd if ux > 0 else back).append(s)
+        F, B = summarize(fwd), summarize(back)
+        last = next((x['gap'] for x in reversed(self.stops) if x['contact']), None)
+        res = dict(side=side, ok=ok and F['n'] > 0, why=why, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
+                   n_fwd=F['n'], dropped_fwd=F['dropped'], s_back=B['s'], sd_back=B['sd'], n_back=B['n'],
+                   pairs=pairs, last_gap=last, n_stops=len(self.stops), gains=self.gains[
+                       'front' if side == 'F' else 'rear'])
+        if res['ok']:
+            sd = f", sd {F['sd']:.3f} -> +-{F['sem']:.3f}" if F['sd'] is not None else ''
+            print(f"    ==> {side} calibration: forward s = {F['s']:.3f} ({F['n']} moves{sd})"
+                  + (f", backward s = {B['s']:.3f} ({B['n']})" if B['s'] is not None else ''))
+        self._ev('cal_result', **{k: v for k, v in res.items()})
+        return res
+
+    def run(self, side):
+        """Calibrate on the wall ahead (side 'F') or behind (side 'R'). Returns the result dict."""
+        return self.run_side(side)

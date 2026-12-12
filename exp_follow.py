@@ -1,0 +1,217 @@
+"""Shared runner for exp3_baseline.py and exp4_formal.py (Dec 12): one lap around the course with the
+X9 front end, every raw measurement logged to the run folder; exp4 adds the corner calibration.
+
+Not run directly: use exp3_baseline.py (front end only) or exp4_formal.py (front end + corner cal).
+
+Front end = x9_loop.LoopFollower, unchanged: wall following with the gap + slip EKF, slope walk
+scale, concave / convex corners, loop closure, dead-reckoned map. Added here:
+  * RunLog: frames, every probe, every step row, corners, loop closure -> logs/<exp>_<stamp>/
+  * wall index: +1 at every corner turn (x9's mark()), stamped on every event, so the back end
+    knows which wall each contact belongs to (side L/A/P -> this wall, front F -> the next wall,
+    rear R -> the previous wall)
+  * --cal (exp4): at a concave corner, before the right turn the front leg calibrates the wall being
+    finished (utils/corner_cal.py, side F); after the turn and the settle on the new wall the rear
+    leg calibrates the new wall on the wall just left (side R). Results -> wall_scales.csv:
+    a wall's s = rear (start) and front (end) merged if it has both, else whichever it has.
+    The front end keeps walking with the slope scale either way, so exp3 and exp4 differ only by
+    the calibration moves; the calibrated s is used by the back end (utils/backend.py).
+"""
+import argparse
+import builtins
+import os
+import time
+import traceback
+
+import x8_follow as x8
+import x9_loop
+from utils import calib
+from utils.corner_cal import CAL_N, CAL_STEP, CornerCal, merge
+from utils.esp_link import add_link_args, open_link
+from utils.robot import Robot
+from utils.runlog import RunLog, module_constants
+
+
+class ExpFollower(x9_loop.LoopFollower):
+    def __init__(self, bot, a, run, cal=False):
+        super().__init__(bot, a)
+        self.rlog = run
+        self.widx = 0                       # wall index (0 = start wall), +1 at every corner turn
+        run.ctx['wall'] = 0
+        self.cal = CornerCal(bot, self.walk, run, n=a.cal_n, step=a.cal_step,
+                             between=self.cal_keep_wall) if cal else None
+        self.scales = {}                    # wall index -> {'start': rear result, 'end': front result}
+
+    def log(self, **kw):
+        super().log(**dict(kw))
+        self.rlog.ev('step', k=self.k, **kw)
+
+    def mark(self):
+        """x9 calls this right before every corner turn: from here on contacts are on the next wall."""
+        super().mark()
+        self.widx += 1
+        self.rlog.ctx['wall'] = self.widx
+        self.rlog.ev('turn_start', yaw=round(self.bot.yaw(), 2))
+
+    def concave(self, fgap):
+        if self.cal is not None:
+            print(f'  corner calibration, front leg: wall {self.widx}')
+            res = self.cal.run('F')
+            self.scales.setdefault(self.widx, {})['end'] = res
+            if res['last_gap'] is not None:
+                fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
+        return super().concave(fgap)
+
+    def settle(self, kind, yaw_old):
+        ok = super().settle(kind, yaw_old)
+        if self.corners:
+            self.rlog.ev('corner', **self.corners[-1])
+        if not ok:
+            return ok
+        if self.closed:
+            self.rlog.ev('loop_closed', corners=len(self.corners), kind=self.kind)
+        elif kind == 'concave' and self.cal is not None:
+            print(f'  corner calibration, rear leg: wall {self.widx}')
+            res = self.cal.run('R')
+            self.scales.setdefault(self.widx, {})['start'] = res
+            g = self.reacquire()                # the calibration moved along the wall: find it again
+            if g is None:
+                print('  lost the wall after the rear calibration: stopping')
+                return False
+            self.keep_gap(g)
+        return ok
+
+    def reacquire(self, tries=None):
+        """Find the wall on the left again after calibration moves: side probe, strafe in (--seek)
+        while it misses. The wall must be there (we are beside it, or just turned onto it after a
+        concave corner, Sean 2026-11-29), so a miss means "drifted away", never "wall ended".
+        Returns the gap, or None if --seek-max of strafing found nothing."""
+        moved = 0.0
+        while True:
+            r = self.side()
+            if r['contact']:
+                return r['gap']
+            if moved >= self.a.seek_max:
+                return None
+            moved += abs(self.strafe(self.a.seek))
+            self.log(ev='cal_reacquire', moved=round(moved))
+
+    def cal_keep_wall(self):
+        """Between calibration round trips: keep the wall on the left within reach. True = moved."""
+        n0 = len(self.steps)
+        g = self.reacquire()
+        moved = any(st.get('ev') == 'cal_reacquire' for st in self.steps[n0:])
+        if g is not None and not x8.EKF_BAND[0] <= g <= 45.0:
+            self.keep_gap(g, tries=1)
+            moved = True
+        return moved or g is None
+
+    def scale_rows(self):
+        """One row per wall: rear (start) / front (end) calibration and the merged s (Sean's rule)."""
+        rows = []
+        for w in sorted(self.scales):
+            st, en = self.scales[w].get('start'), self.scales[w].get('end')
+            def pick(r):
+                return dict(s=r['s_fwd'], sem=r['sem']) if r and r['ok'] else None
+            m = merge(pick(st), pick(en))
+            rows.append(dict(wall=w,
+                             s_start=st['s_fwd'] if st else None, sem_start=st['sem'] if st else None,
+                             n_start=st['n_fwd'] if st else None,
+                             s_end=en['s_fwd'] if en else None, sem_end=en['sem'] if en else None,
+                             n_end=en['n_fwd'] if en else None,
+                             s_wall=m['s'] if m else None, sem_wall=m['sem'] if m else None,
+                             from_=('both' if m and m['parts'] == 2 else
+                                    'start' if pick(st) else 'end' if pick(en) else 'none')))
+        return rows
+
+
+def parse(desc, cal):
+    ap = argparse.ArgumentParser(description=desc)
+    ap.add_argument('--step', type=float, default=x8.FRONT_SAFE)
+    ap.add_argument('--side-every', type=int, default=2)
+    ap.add_argument('--gap', type=float, default=25)
+    ap.add_argument('--trend', type=float, default=0.15)
+    ap.add_argument('--gap-tol', type=float, default=10)
+    ap.add_argument('--turn-room', type=float, default=x8.TOE_RADIUS + 30)
+    ap.add_argument('--enter-max', type=float, default=600)
+    ap.add_argument('--enter-strafe', action='store_true')
+    ap.add_argument('--clear-short', type=float, default=x9_loop.CLEAR_SHORT)
+    ap.add_argument('--seek', type=float, default=40)
+    ap.add_argument('--seek-max', type=float, default=250)
+    ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
+    ap.add_argument('--max-steps', type=int, default=400)
+    ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
+    ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    ap.add_argument('--truth', default='x9_course.json', help='course tape measurements for the map report ("" = none)')
+    if cal:
+        ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
+        ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')
+        ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
+    add_link_args(ap)
+    a = ap.parse_args()
+    a.ctrl = 'ekf'
+    if not cal:
+        a.cal_n, a.cal_step, a.no_backend = 0, 0.0, True
+    return a
+
+
+def run_lap(name, desc, cal):
+    a = parse(desc, cal)
+    model = calib.apply_slope_model()
+    gains = calib.probe_gain()
+    link = open_link(a)
+    run = RunLog(name, link, a)
+    bot = Robot(link, folder=run.dir)
+    bot.odo_mode = a.odo
+    run.attach(bot)
+    import utils.robot as robot_mod
+    run.add_config(slope_model=model, probe_gain=gains, frames=bot.log_path,
+                   robot=module_constants(robot_mod), x8=module_constants(x8), x9=module_constants(x9_loop))
+    print(f'run folder -> {run.dir}')
+    print(f'slope model: s = {model["A"]:.3f} + {model["B"]:.3f} * theta  ({model["source"]})')
+    fol = ExpFollower(bot, a, run, cal=cal)
+    t0 = time.time()
+    try:
+        bot.ready()
+        input('robot next to the start wall on its LEFT, L2 toe ~25 mm away. Enter to start: ')
+        run.ev('start')
+        fol.run()
+    except (TimeoutError, RuntimeError) as e:
+        print(f'\n{e}')
+        run.ev('error', msg=str(e), tb=traceback.format_exc())
+    except KeyboardInterrupt:
+        print()
+        run.ev('stopped_by_user')
+    finally:
+        m = fol.map_json()
+        run.save_json('frontend_map.json', m)
+        run.save_csv('corners.csv', fol.corners)
+        run.save_csv('steps.csv', fol.steps)
+        rows = fol.scale_rows()
+        run.save_csv('wall_scales.csv', rows)
+        run.add_config(duration_s=round(time.time() - t0), closed=fol.closed, kind=fol.kind,
+                       corners=len(fol.corners), lost_replies=bot.lost_replies)
+        try:
+            x9_loop.report(m)
+        except Exception as e:
+            print(f'map report failed: {e}')
+        if rows:
+            print('\ncorner calibration per wall (s = real / commanded, forward):')
+            for r in rows:
+                f = lambda v: '   -  ' if v is None else f'{v:.3f}'
+                print(f"  wall {r['wall']:2d}: start(rear) {f(r['s_start'])}  end(front) {f(r['s_end'])}"
+                      f"  -> {f(r['s_wall'])} ({r['from_']})")
+        try:
+            bot.close()
+        except SystemExit:
+            pass
+        run.close()
+        print(f'\nraw data -> {run.dir}/')
+    if not a.no_backend:
+        from utils import backend
+        try:
+            backend.report(run.dir, truth=a.truth or None)
+        except Exception as e:
+            print(f'back end failed ({e}); run it later: python3 -m utils.backend {run.dir}')
+            traceback.print_exc()
+    return run.dir

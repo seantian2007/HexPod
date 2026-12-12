@@ -30,6 +30,9 @@
 //            M mark: +1 on the "mark" column of the data log (X4, gamepad Y)
 //   Q,<id>,<side>,<thresh_mA>,<max_mm>,<lift_mm>[,<v_fast_mm_s>,<slow_from_mm>[,<reach_mm>]]
 //     side L/F/A/P, or S = sweep along the left wall to find its end (X8; reach = toe out to the left)
+//     side R (NEW, Dec 12 corner calibration) = leg L3 straight BACKWARD, the mirror image of F
+//     (L3 mount/toe = L1's mirrored in x, coxa limits are symmetric: same IK margins, checked
+//     lift 10..50 mm, out 0..95 mm with utils/ik.py)
 //                            NEW (stage 8): probe for a wall while standing still. side L = leg L2
 //                            reaches out to the left, F = leg L1 reaches forward. The leg lifts by
 //                            lift_mm, then moves out slowly until the total current rises more
@@ -113,7 +116,7 @@ enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZER
 
 // One wall probe request (NEW, stage 8), from a Q line.
 struct ProbeReq {
-    char side;                // 'L' = leg L2 to the left, 'F' = leg L1 forward
+    char side;                // 'L' = leg L2 to the left, 'F' = leg L1 forward, 'R' = leg L3 backward
     float thresh_ma;          // contact = current this much above the free-air value; 0 = never
     float max_mm;             // how far the toe moves out at most
     float lift_mm;            // how high the toe lifts first
@@ -447,6 +450,7 @@ struct Probe {
         dx0 = 0;
         if (r.side == 'L') { leg = 4; dir[0] = 0; dir[1] = 1; }
         else if (r.side == 'F') { leg = 3; dir[0] = 1; dir[1] = 0; }
+        else if (r.side == 'R') { leg = 5; dir[0] = -1; dir[1] = 0; }   // NEW (Dec 12): L3 backward
         else if (r.side == 'A') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = PROBE_DX; }
         else if (r.side == 'P') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = -PROBE_DX; }
         else if (r.side == 'S') { leg = 4; dir[0] = -1; dir[1] = 0; dx0 = PROBE_SWEEP_X0; }
@@ -798,7 +802,7 @@ void control_task(void*) {
                 } else if (!ina_ok && preq.thresh_ma > 0) {
                     log_msg("probe refused: no INA260, cannot feel contact");
                 } else if (!probe.start(preq)) {
-                    log_msg("probe refused: side must be L, F, A, P or S");
+                    log_msg("probe refused: side must be L, F, A, P, S or R");
                 } else {
                     log_msg("probe %c: start, thresh %.0f mA, max %.0f mm, lift %.0f mm", preq.side,
                             (double)probe.req.thresh_ma, (double)probe.req.max_mm, (double)probe.req.lift_mm);
@@ -998,7 +1002,7 @@ bool handle_line(char* line, CommState* cs) {
         char* end;
         uint32_t id = strtoul(fields[1], &end, 10);
         if (*end != '\0') return false;
-        if (strlen(fields[2]) != 1 || !strchr("LFAPS", fields[2][0])) return false;
+        if (strlen(fields[2]) != 1 || !strchr("LFAPSR", fields[2][0])) return false;
         float v[6] = {0, 0, 0, PROBE_V_OUT, 0, 50};   // reach defaults to 50 mm
         for (int k = 0; k < n - 3; k++) {
             v[k] = strtof(fields[3 + k], &end);

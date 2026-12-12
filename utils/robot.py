@@ -154,7 +154,7 @@ def clip(v, lo, hi):
 
 
 class Robot:
-    def __init__(self, link, record=True):
+    def __init__(self, link, record=True, folder='logs'):
         self.drift_deg = DRIFT_DEG   # live slip compensation for walk() (deg, + = steer left)
         self.odo_mode = ODO_MODE     # 'slope' or 'fixed' (x3_odo / x8_follow --odo)
         self.last_scale = ODO_SCALE  # scale and floor slope the last walk() used (for the logs)
@@ -169,7 +169,8 @@ class Robot:
         self._stop = threading.Event()
         threading.Thread(target=self._sender, daemon=True).start()
         # the robot streams frames only while recording, and the primitives need them
-        self.log_path = link.start_recording() if record else None
+        # Dec 12 experiments: each run records into its own folder (utils/runlog.py)
+        self.log_path = link.start_recording(folder) if record else None
 
     # ---------- plumbing ----------
     def _sender(self):

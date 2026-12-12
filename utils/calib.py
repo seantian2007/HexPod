@@ -1,0 +1,69 @@
+"""Calibration results shared by the Dec 12 scripts, kept in code/calib/ (small JSON files, in git).
+
+  calib/slope_model.json   exp1_slope_cal.py:  walk scale s = A + B * theta (theta = floor slope, deg
+                           downhill ahead), sigma = scatter of single trials around the line
+  calib/probe_gain.json    exp2_corner_cal.py --ruler: front / rear probe line ext = a * gap + b
+
+exp3 / exp4 / the back end load them; if a file is missing they use the values in utils/robot.py
+(slope: SCALE_S0 / SCALE_K) and x8_follow.py (front probe: FRONT_SLOPE / FRONT_OFFSET).
+"""
+import json
+import os
+import time
+
+import utils.robot as robot
+
+CALIB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'calib')
+FRONT_DEFAULT = dict(a=1.0, b=27.0)          # x8_follow FRONT_SLOPE / FRONT_OFFSET (X8a, 2026-11-27)
+SLOPE_SIGMA_DEFAULT = 0.06                   # trial-to-trial scatter around the line (X8 roundtrip ~6 %)
+
+
+def _path(name):
+    return os.path.join(CALIB_DIR, name)
+
+
+def load(name):
+    try:
+        with open(_path(name)) as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return None
+
+
+def save(name, obj):
+    os.makedirs(CALIB_DIR, exist_ok=True)
+    obj = dict(obj, saved=time.strftime('%Y-%m-%d %H:%M:%S'))
+    with open(_path(name), 'w') as fh:
+        json.dump(obj, fh, indent=1)
+    return _path(name)
+
+
+def slope_model():
+    """dict(A, B, sigma, source). From calib/slope_model.json, else utils/robot.py."""
+    m = load('slope_model.json')
+    if m:
+        return dict(A=m['A'], B=m['B'], sigma=m.get('sigma', SLOPE_SIGMA_DEFAULT), source='calib/slope_model.json')
+    return dict(A=robot.SCALE_S0, B=robot.SCALE_K, sigma=SLOPE_SIGMA_DEFAULT, source='utils/robot.py')
+
+
+def apply_slope_model():
+    """Make Robot.odo_scale() use the calibrated A, B (and the IMU tilt offset measured with them).
+    Returns the model used."""
+    m = slope_model()
+    robot.SCALE_S0, robot.SCALE_K = m['A'], m['B']
+    raw = load('slope_model.json') or {}
+    if raw.get('tilt_b'):
+        robot.TILT_B = tuple(raw['tilt_b'])
+        m['tilt_b'] = robot.TILT_B
+    return m
+
+
+def probe_gain():
+    """dict(front=dict(a, b), rear=dict(a, b), source)."""
+    g = load('probe_gain.json') or {}
+    out = dict(front=dict(FRONT_DEFAULT), rear=dict(FRONT_DEFAULT), source='defaults (x8_follow front line)')
+    for k in ('front', 'rear'):
+        if g.get(k):
+            out[k] = dict(a=g[k]['a'], b=g[k]['b'])
+            out['source'] = 'calib/probe_gain.json'
+    return out
