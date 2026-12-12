@@ -68,6 +68,26 @@ REFINE_MAX = 8.0        # deg: an A/P refine further than this from the L + A an
 FAR_GAP = 30.0          # mm: L touched the new wall this much beyond --gap -> strafe in before walking on
 SHIFT_MAX = 60.0        # mm: a turn shift across the new wall larger than this = wrong contact, ignored
 MATCH_DEG = 20.0        # deg: the closing corner's angle must match corner 1's within this
+# Dec 12 exp4 run 162420 (failed at E -> F): checks on A/P readings and on the EKF's slip estimate
+AP_TOUCH = 0.0          # mm: an A/P gap at or below this = a toe started on / against the wall, the reading is
+                        # clipped (C -> D read 1.0 deg with gaps -9 / -12 mm and D came out ~7 deg off):
+                        # strafe AP_BACKOFF away and measure again (at most twice)
+AP_BACKOFF = 25.0       # mm
+AP_FAR_OK = 65.0        # mm: ... unless the other gap would then be out of reach (> this): a big real angle
+                        # (nose far out), keep the reading (the angle checks below still apply)
+AP_TRUST = 20.0         # deg: a settle A/P bigger than this is not turned on alone: concave -> turn by it and
+                        # confirm (the next A/P must be <= AP_CONFIRM), else walk AP_VERIFY_WALK and measure again
+AP_CONVEX_MAX = 15.0    # deg: after a CONVEX turn the gyro already turned ~90 and the robot stands at the new
+                        # wall's start, so a bigger residual means P (60 mm behind L2) is still past the corner
+                        # (D -> E read -33.3 deg, A 1.8 / P 79.8 mm, the robot turned and walked E 22 deg off):
+                        # walk AP_VERIFY_WALK along the wall and measure again
+AP_VERIFY_WALK = 100.0  # mm
+AP_CONFIRM = 8.0        # deg
+CORNER_RANGE = (25.0, 125.0)   # deg: |corner| outside this (gyro turn + A/P) is not a believable corner
+EKF_N_CHECK = 25.0      # deg: slip estimate above this (walls are 7-14, X8 wall A 32) or the steering stuck at
+EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a heading error looks like slip to the
+                        # EKF (wall E: n 39-45, phi 45 on 9 of 10 walks, gap held, nothing noticed)
+EKF_CHECK_OK = 10.0     # deg: a check that found the heading right lets the slip grow this much more first
 CLOSE_MIN, CLOSE_FRAC = 400.0, 0.15   # mm: the closing corner must be this near corner 1 (dead reckoning)
 
 
@@ -80,12 +100,27 @@ class LoopFollower(x8.Follower):
         self.closed = False
         self.kind = None
         self._mark = None
+        self.last_w = None               # the last A/P that was used (for the heading check)
+        self._heading_check = False
+        self._sat = 0
+        self._n_check = EKF_N_CHECK
         orig = bot.wall_angle
 
         def wall_angle(*args, **kw):             # every A/P that worked -> two wall points
-            w = orig(*args, **kw)
-            if w is not None and self.walls:
+            for k in range(3):
+                w = orig(*args, **kw)
+                if w is None:
+                    return None
+                if min(w['gap_a'], w['gap_p']) <= AP_TOUCH and k < 2 \
+                        and max(w['gap_a'], w['gap_p']) + AP_BACKOFF <= AP_FAR_OK:
+                    self.log(ev='ap_reject', why='touching', angle=round(w['deg'], 1),
+                             gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
+                    self.strafe(-AP_BACKOFF)     # right, away from the wall, and measure again
+                    continue
+                break
+            if self.walls:
                 self.ap_points(w)
+            self.last_w = w
             return w
         bot.wall_angle = wall_angle
 
@@ -164,14 +199,66 @@ class LoopFollower(x8.Follower):
         self._point(-PROBE_DX, w['gap_p'], 'P')
 
     # ---------- alignment / corners ----------
+    def heading_align(self):
+        """The heading check's A/P (EKF slip too big). Uses the corner settle's wall_angle_any(): with the
+        nose far out A misses (sim, 33 deg off), and X8's align would call that a wall end. The turn it
+        took comes out of the slip estimate; the wall's direction and its first corner change with it.
+        Returns the residual (0) or None if no wall was found."""
+        old_yaw = self.wall_yaw
+        self._sat = 0
+        w = self.wall_angle_any()
+        if w is None:
+            self.log(ev='heading_checked', angle=None)
+            return None
+        extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
+        self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
+        change = x9_close.wrap(self.wall_yaw - old_yaw) if old_yaw is not None else w['deg']
+        if self.ekf is not None:
+            self.ekf.x[1] -= change              # the 'slip' was this much heading error
+            if abs(change) <= 4.0:               # heading was right: the slip is real (X8 wall A ~32)
+                self._n_check = self.ekf.n + EKF_CHECK_OK
+            self.bot.drift_deg = self.ekf.n
+        if abs(change) > 2.0:
+            if self.walls:
+                self.cur['yaw'] = self.wall_yaw
+                if self.cur['pts']:
+                    self.set_line(self.cur, self.cur['pts'])
+            if self.corners:
+                self.corners[-1]['corner_deg'] = round(self.corners[-1]['corner_deg'] + change, 1)
+        self.need_align = False
+        self.log(ev='heading_checked', angle=round(w['deg'], 1), change=round(change, 1),
+                 n=round(self.ekf.n, 1) if self.ekf is not None else None, next_check=round(self._n_check, 1))
+        r = self.side()
+        self.keep_gap(r['gap'] if r['contact'] else w['gap'])
+        return 0.0
+
     def align(self):
         """Start (and any re-alignment): X8's align, plus the A/P points."""
+        if self._heading_check:
+            self._heading_check = False
+            return self.heading_align()
         res = super().align()
         if res is not None and self.walls and self.cur['yaw'] is None:
             self.cur['yaw'] = self.wall_yaw
             if self.cur['pts']:
                 self.set_line(self.cur, self.cur['pts'])
         return res
+
+    def ekf_step(self):
+        """X8's EKF step + the heading check (Dec 12 run 162420): a heading error looks like slip to the
+        filter, which then crab-walks along the wall with the body turned. Slip above _n_check or the
+        steering at its limit EKF_SAT_WALKS walks in a row -> A/P before the next step."""
+        ended = super().ekf_step()
+        if ended or self.ekf is None:
+            return ended
+        last = self.steps[-1] if self.steps else {}
+        if last.get('ev') == 'walk':
+            self._sat = self._sat + 1 if last.get('phi', 0) >= x8.EKF_PHI[1] - 0.05 else 0
+        if not self.need_align and (self.ekf.n > self._n_check or self._sat >= EKF_SAT_WALKS):
+            self.log(ev='heading_check', n=round(self.ekf.n, 1), sat=self._sat)
+            self.need_align = True
+            self._heading_check = True
+        return False
 
     def wall_angle_any(self):
         """Angle to the new wall after a coarse turn, for any corner angle. Returns dict(deg, gap)
@@ -212,9 +299,42 @@ class LoopFollower(x8.Follower):
                 self.strafe(self.a.seek)         # nothing anywhere: closer to the wall
         return None
 
+    def checked_settle(self, kind, yaw_old):
+        """wall_angle_any() with plausibility checks (Dec 12 run 162420): a residual over AP_CONVEX_MAX after
+        a convex turn, over AP_TRUST after a concave one, or a corner outside CORNER_RANGE is not used as
+        it is. Concave: turn by it and confirm with a second A/P. Convex / implausible corner: walk
+        AP_VERIFY_WALK along the wall (P onto it) and measure again. Two rounds, then the last reading."""
+        n0 = len(self.cur['pts'])
+        w = self.wall_angle_any()
+        for k in range(2):
+            if w is None or self.settled_lp:
+                return w
+            corner = x9_close.wrap(self.bot.yaw() + w['deg'] - yaw_old)
+            bad_corner = not CORNER_RANGE[0] <= abs(corner) <= CORNER_RANGE[1]
+            lim = AP_CONVEX_MAX if kind == 'convex' else AP_TRUST
+            if abs(w['deg']) <= lim and not bad_corner:
+                return w
+            self.log(ev='ap_doubt', kind=kind, angle=round(w['deg'], 1), corner=round(corner, 1), round=k + 1)
+            del self.cur['pts'][n0:]             # its points are not on the new wall (or not trusted)
+            if kind == 'concave' and not bad_corner:
+                turned = self.bot.turn(w['deg'])
+                w2 = self.wall_angle_any()
+                if w2 is not None and (self.settled_lp or abs(w2['deg']) <= AP_CONFIRM):
+                    self.log(ev='ap_confirmed', first=round(w['deg'], 1), then=round(w2['deg'], 1))
+                    return w2                    # already turned: settle turns by the remainder
+                self.bot.turn(-turned)           # not confirmed: undo, then step along and measure again
+                del self.cur['pts'][n0:]
+            walked, fg = self.walk_watching(AP_VERIFY_WALK)
+            self.log(ev='ap_verify_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
+            n0 = len(self.cur['pts'])
+            w = self.wall_angle_any()
+        if w is not None:
+            self.log(ev='ap_doubt_kept', angle=round(w['deg'], 1))
+        return w
+
     def settle(self, kind, yaw_old):
         """After a coarse corner turn: find the new wall's direction, start its record, check the loop."""
-        w = self.wall_angle_any()
+        w = self.checked_settle(kind, yaw_old)
         if w is None:
             print('  no wall after the corner turn: stopping')
             return False
@@ -223,6 +343,7 @@ class LoopFollower(x8.Follower):
         self.need_align = False
         self.trend_ref, self.trend = None, []
         self.new_wall = True
+        self._n_check, self._sat, self._heading_check = EKF_N_CHECK, 0, False
         corner = x9_close.wrap(self.wall_yaw - yaw_old)
         prev = self.cur
         prev['length_odo'] = round(self.dist)

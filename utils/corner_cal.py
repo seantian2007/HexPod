@@ -59,6 +59,8 @@ def summarize(vals):
         return dict(s=None, sd=None, sem=None, n=0, dropped=0)
     med = statistics.median(vals)
     keep = [v for v in vals if abs(v - med) <= OUTLIER]
+    if not keep:  # e.g. two estimates more than 2*OUTLIER apart: the median sits between them
+        keep = list(vals)
     s = statistics.mean(keep)
     sd = statistics.stdev(keep) if len(keep) > 1 else None
     return dict(s=s, sd=sd, sem=sd / math.sqrt(len(keep)) if sd is not None else None,
