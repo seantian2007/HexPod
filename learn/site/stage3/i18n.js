@@ -39,7 +39,7 @@ en: {
   ikCard: '<b>Inverse kinematics (this stage)</b><br>"I want my fingertip on that coffee cup. How much should I bend my shoulder and elbow?"<br><br>Position in → angles out. There may be two answers, or none at all.',
   s1p2: 'A walking robot needs IK constantly. The gait planner decides <em>where</em> each foot should be (Stage 6). IK translates that into servo angles. Without IK you can only replay angles by hand; with IK you can say "foot, go there."<br><br>The trick we\'ll use: break one hard 3D problem into three easy pieces. <b>Turn</b> to face the target (top view), <b>flatten</b> it into a 2D picture, then solve a <b>triangle</b>.',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'How far can one leg reach?',
   predictQ: 'Our leg has a femur of <b>76 mm</b> and a tibia of <b>132 mm</b>. Measured from the femur joint (the "hip"), what is the <b>farthest</b> the foot can be? And the <b>closest</b>? Guess before you click.',
   predictA: '<b>Farthest: 76 + 132 = 208 mm</b>, when the knee is perfectly straight. <b>Closest: 132 − 76 = 56 mm</b>, when the knee folds all the way. So the foot lives inside a ring (a "donut") between 56 mm and 208 mm from the hip. Any target outside that ring has no solution, no matter how clever the math. Keep this ring in mind; you\'ll see it in the widget below.',
@@ -191,7 +191,7 @@ zh: {
   ikCard: '<b>逆运动学 IK（本阶段）</b><br>“我想让指尖碰到那个咖啡杯，肩膀和手肘该各弯多少？”<br><br>输入位置 → 输出角度。可能有两个答案，也可能一个都没有。',
   s1p2: '会走路的机器人时时刻刻都在用 IK。步态规划（阶段 6）决定每只脚<em>该放在哪</em>，IK 把它翻译成舵机角度。没有 IK，你只能手动回放一串角度；有了 IK，你可以直接说“脚，去那里”。<br><br>我们的办法是把一个难的 3D 问题拆成三个简单的小问题：先<b>转身</b>对准目标（俯视图），再把问题<b>压平</b>成 2D 侧视图，最后解一个<b>三角形</b>。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '一条腿最远能伸多远？',
   predictQ: '这条腿的 femur（大腿）长 <b>76 mm</b>，tibia（小腿）长 <b>132 mm</b>。从 femur 关节（“髋”）量起，脚尖<b>最远</b>能到多远？<b>最近</b>呢？先猜，再点按钮。',
   predictA: '<b>最远：76 + 132 = 208 mm</b>，膝盖完全伸直时。<b>最近：132 − 76 = 56 mm</b>，膝盖折到底时。所以脚尖只能待在离髋 56 mm 到 208 mm 之间的一个环（“甜甜圈”）里。环外的目标无论怎么算都无解。记住这个环，下面的交互图里会看到它。',

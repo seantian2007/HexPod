@@ -26,6 +26,7 @@
   <figcaption><span data-i18n="heroCap"></span> <span class="credit" data-i18n="credRk"></span></figcaption></figure>
   </div>
 </header>
+<aside class="before" id="before"></aside>
 <main>
 <section>
   <h2><span class="step" data-i18n="s1step"></span><span data-i18n="s1h"></span></h2>
@@ -185,6 +186,41 @@
 </section>
 
 <section>
+  <h2><span class="step" data-i18n="hwstep"></span><span data-i18n="hwh"></span></h2>
+  <p data-i18n="hwp1"></p>
+  <figure class="fig"><svg class="sv" viewBox="0 0 720 300" role="img" data-i18n-aria="hwAria">
+    <rect x="20" y="40" width="170" height="120" rx="10" class="fp sk" stroke-width="1.5"/>
+    <text x="105" y="70" text-anchor="middle" style="font-weight:600" data-i18n="hw_lap"></text>
+    <text x="105" y="96" text-anchor="middle" class="m" style="font-size:13px">USB</text>
+    <line x1="190" y1="100" x2="270" y2="100" class="sm" stroke-width="3"/>
+    <rect x="270" y="40" width="160" height="120" rx="10" class="fbs sb" stroke-width="1.5"/>
+    <text x="350" y="70" text-anchor="middle" style="font-weight:600">Arduino Nano</text>
+    <text x="420" y="110" text-anchor="end" style="font-size:13px">D9</text>
+    <text x="420" y="140" text-anchor="end" style="font-size:13px">GND</text>
+    <rect x="270" y="200" width="160" height="80" rx="10" class="fas sa" stroke-width="1.5"/>
+    <text x="350" y="232" text-anchor="middle" style="font-weight:600" data-i18n="hw_psu"></text>
+    <text x="350" y="256" text-anchor="middle" class="m" style="font-size:13px">7.4 V · 1.5 A</text>
+    <rect x="560" y="70" width="140" height="120" rx="10" class="fp sk" stroke-width="1.5"/>
+    <text x="630" y="100" text-anchor="middle" style="font-weight:600" data-i18n="hw_srv"></text>
+    <text x="568" y="128" style="font-size:12px" data-i18n="hw_sig"></text>
+    <text x="568" y="150" style="font-size:12px" data-i18n="hw_vp"></text>
+    <text x="568" y="172" style="font-size:12px" data-i18n="hw_gnd"></text>
+    <path d="M430,106 H520 V124 H560" fill="none" stroke="#e8a317" stroke-width="3"/>
+    <path d="M430,136 H500 V250 H430" fill="none" class="sk" stroke-width="3"/>
+    <path d="M430,226 H540 V146 H560" fill="none" stroke="#d33" stroke-width="3"/>
+    <path d="M500,250 H550 V168 H560" fill="none" class="sk" stroke-width="3"/>
+    <circle cx="500" cy="250" r="5" class="fk"/>
+    <text x="458" y="275" class="m" style="font-size:12px" data-i18n="hw_cg"></text>
+  </svg>
+  <figcaption data-i18n="hwCap"></figcaption></figure>
+  <ol class="steps">
+    <li data-i18n="hw1"></li><li data-i18n="hw2"></li><li data-i18n="hw3"></li><li data-i18n="hw4"></li><li data-i18n="hw5"></li>
+  </ol>
+  <div class="robot"><span class="t" data-i18n="checkT0"></span><span data-i18n="hwcheck"></span></div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="hwtrap"></span></div>
+</section>
+
+<section>
   <h2><span class="step" data-i18n="prstep"></span><span data-i18n="prh"></span></h2>
   <p data-i18n="prp1"></p>
   <ol class="ladder">
@@ -216,6 +252,7 @@
 </div>
 <script src="../hexview.js"></script>
 <script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
 <script src="../assets/core.js"></script>
 <script src="page.js"></script>
 </body>

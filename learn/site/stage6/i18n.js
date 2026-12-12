@@ -19,7 +19,7 @@ en: {
   walkTopCap: 'Our robot walking a tripod gait, seen from above.',
   s1p2: 'Three ideas describe a gait, and Steps 1 to 3 take them one at a time: the <b>period</b> T and <b>phase</b> φ (where in its loop a foot is), the <b>duty factor</b> β (how much of the loop it spends on the ground), and the <b>phase shift</b> δ (how the six legs are staggered).',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'How many feet are on the ground?',
   predictQ: 'In a <b>tripod</b> gait (β = ½) three feet are always down. A <b>ripple</b> gait has β = ⅔ and a <b>wave</b> gait has β = ⅚. (1) How many feet are on the ground in each? (2) With the same joint speed limit, which gait walks fastest, and by roughly how much?',
   predictA: '(1) On average 6β feet are down: <b>3, 4 and 5</b>. With our offsets the swings are spread evenly, so it is exactly that number at every moment. (2) <b>Tripod</b>, by a lot. A foot covers the same stride S in stance (time βT) and in swing (time (1 − β)T), so the swinging foot must move β / (1 − β) times as fast as the body: 1× for tripod, 2× for ripple, 5× for wave. The swing is what hits the joint speed limit, so top speed scales like (1 − β) / β, that is 1 : ½ : ⅕. Our speed caps are 57, 24 and 11 mm/s, close to that ratio.',
@@ -163,7 +163,7 @@ zh: {
   walkTopCap: '我们的机器人用 tripod 步态行走，从上方拍摄。',
   s1p2: '描述一种步态有三个概念，第 1 到 3 步逐个讲：<b>周期</b> T 和<b>相位</b> φ（脚走到了循环的哪里）、<b>占空比</b> β（循环里有多少时间踩在地上）、<b>相位偏移</b> δ（六条腿怎样错开）。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '地上有几只脚？',
   predictQ: '<b>tripod</b> 步态（β = ½）任何时刻都有三只脚着地。<b>ripple</b> 步态 β = ⅔，<b>wave</b> 步态 β = ⅚。(1) 这两种步态各有几只脚着地？(2) 在同样的关节限速下，哪种步态走得最快，大约快多少？',
   predictA: '(1) 平均着地脚数是 6β：<b>3、4、5</b>。我们用的相位偏移让各腿的摆动均匀错开，所以每个时刻都正好是这个数。(2) <b>tripod</b>，而且快很多。一只脚在支撑相（时长 βT）和摆动相（时长 (1 − β)T）里走过的距离都是同一个步幅 S，所以摆动的脚必须比机身快 β / (1 − β) 倍：tripod 1 倍，ripple 2 倍，wave 5 倍。先撞上关节限速的是摆动相，所以最高速度大致按 (1 − β) / β 缩放，也就是 1 : ½ : ⅕。我们的速度上限是 57、24、11 mm/s，跟这个比例很接近。',

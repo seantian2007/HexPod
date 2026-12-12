@@ -21,7 +21,7 @@ en: {
   dskyCap: 'The display and keyboard of the Apollo Guidance Computer, which we met in Stage 7. Its navigation software used a Kalman filter to blend star sightings and radar with dead reckoning.',
   s0p3: 'Everything in this stage is one idea, said three ways: as probabilities (Steps 1–2), as a formula for one number (Step 3), and as matrices for many numbers at once (Steps 4–5). Then we ask which numbers a measurement can fix at all (Step 6), and what to do when the bell curve is the wrong shape (Step 7).',
 
-  prdstep: 'Before we start · Predict',
+  prdstep: 'First, a prediction',
   prdh: 'Two rulers disagree',
   predictQ: 'You measure the robot’s distance to a wall twice, with two different tools. The first says 100 mm, the second 110 mm, and both are known to be off by about ±10 mm (one standard deviation). What is your best guess, and how uncertain is it: still ±10 mm, more, or less?',
   predictA: '<b>105 mm, ± about 7 mm.</b> Equal trust means a plain average. And the combined answer is <i>more</i> certain than either tool alone: two independent errors partly cancel, so the uncertainty shrinks by √2 (10 / √2 ≈ 7.1 mm). If the second tool were ±5 mm, the best guess would lean towards it. Step 3 turns this into a formula.',
@@ -188,7 +188,7 @@ zh: {
   dskyCap: 'Apollo 制导计算机的显示器和键盘，我们在阶段 7 见过它。它的导航软件用 Kalman 滤波把观星、雷达和航位推算融合起来。',
   s0p3: '这一阶段的所有内容都是同一个思想，用三种方式说：用概率说（第 1–2 步），用一个数的公式说（第 3 步），用同时处理很多数的矩阵说（第 4–5 步）。然后我们问：一个测量到底能修正哪些数（第 6 步），以及钟形曲线形状不对时怎么办（第 7 步）。',
 
-  prdstep: '开始之前 · 先猜',
+  prdstep: '先猜一猜',
   prdh: '两把尺子意见不一',
   predictQ: '你用两种不同的工具量了两次机器人到墙的距离。第一次 100 mm，第二次 110 mm，已知两种工具的误差都约为 ±10 mm（一个标准差）。你的最佳猜测是多少？它的不确定度是多少：仍是 ±10 mm，更大，还是更小？',
   predictA: '<b>105 mm，约 ±7 mm。</b>两者同样可信，就取普通平均。而且合起来的答案比任何一个工具单独<i>更</i>确定：两个独立误差会部分抵消，不确定度缩小 √2 倍（10 / √2 ≈ 7.1 mm）。如果第二个工具是 ±5 mm，最佳猜测就会偏向它。第 3 步会把这件事变成公式。',

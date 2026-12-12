@@ -21,7 +21,7 @@ en: {
   frCap: 'Six times per frame, once per leg. Nothing in ik() changes. Every symbol here is introduced below.',
   s1p2: 'Moving the body forward is the same as the feet moving backward, seen from the body. That sentence is the whole stage. Steps 1, 2 and 4 build the tools to say it precisely; Step 5 puts them together, one animated step at a time.',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'Which way does each coxa turn?',
   predictQ: 'All six feet stay planted. (1) The body slides <b>20 mm forward</b>. Which way do the two middle legs’ coxas turn, and by about how much? (2) The body instead turns <b>10° to the left</b> (yaw). Do the coxas turn by more or less than 10°?',
   predictA: '(1) Seen from the body, the middle feet slid 20 mm backward, so both middle coxas swing back, by atan(20 / 162) ≈ <b>7°</b> (opposite signs on the two sides, because the legs point opposite ways). (2) <b>More</b>: every coxa turns about <b>16°</b>. The feet are 260 mm from the body’s centre but only 162 mm from their coxa, so the same sideways shift looks 260 / 162 ≈ 1.6 times bigger from the coxa.',
@@ -154,7 +154,7 @@ zh: {
   frCap: '每帧做六次，每条腿一次。ik() 本身一点不用改。图里的每个符号，下面都会讲到。',
   s1p2: '从机身看，机身往前走，就等于脚往后走。整个阶段就是这一句话。第 1、2、4 步准备把它说精确的工具；第 5 步把它们拼起来，并用动画一步一步演示。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '每个 coxa 往哪边转？',
   predictQ: '六只脚都不动。(1) 机身<b>往前平移 20 mm</b>。两条中腿的 coxa 往哪边转？大约转多少？(2) 换成机身<b>向左转 10°</b>（yaw）。coxa 转的角度比 10° 大还是小？',
   predictA: '(1) 从机身看，中间两只脚往后挪了 20 mm，所以两个中腿 coxa 都往后摆，大约 atan(20 / 162) ≈ <b>7°</b>（两侧符号相反，因为两条腿朝向相反）。(2) <b>更大</b>：每个 coxa 都转大约 <b>16°</b>。脚离机身中心 260 mm，离自己的 coxa 只有 162 mm，所以同样的横向位移，从 coxa 看会放大 260 / 162 ≈ 1.6 倍。',

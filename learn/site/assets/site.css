@@ -209,3 +209,13 @@ table.sym td:first-child{font-family:var(--f-mono);white-space:nowrap;color:var(
 
 @media (max-width:640px){figure.wsv{overflow-x:auto;-webkit-overflow-scrolling:touch}figure.wsv>svg.sv{min-width:680px}figure.wsv>figcaption{position:sticky;left:0;max-width:calc(100vw - 48px)}}
 .svgbox{font:12px/1.35 var(--f-mono);color:var(--ink);text-align:center;display:flex;align-items:center;justify-content:center;height:100%;overflow:hidden}
+
+/* setup page + "Before you start" box */
+.hero.solo{grid-template-columns:1fr;max-width:740px}
+ol.steps{padding-left:1.4em} ol.steps li{margin:6px 0}
+.before{max-width:740px;margin:0 auto 8px;border:1px solid var(--line);border-left:4px solid var(--blue);background:var(--paper);border-radius:0 10px 10px 0;padding:12px 16px;font-size:15px}
+.before>.t{font-family:var(--f-mono);font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--blue);display:block;margin-bottom:6px}
+.bfl{display:grid;grid-template-columns:10.5em 1fr;gap:6px 14px;margin:0}
+.bfl dt{font-weight:600} .bfl dd{margin:0}
+@media (max-width:600px){.bfl{grid-template-columns:1fr;gap:2px}.bfl dd{margin-bottom:8px}}
+p code,li code,dd code,td code{overflow-wrap:anywhere}

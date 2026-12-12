@@ -20,7 +20,7 @@ en: {
   labelCap: 'rookidroid’s names for the same joints: Joint 1, 2, 3.',
   s1p2: '<b>Kinematics</b> is the geometry of motion: where things are and how they move, ignoring the forces behind it. <b>Forward kinematics</b> (FK) goes from joint angles to foot position: given the three angles, where is the foot? No guessing and no searching, just adding up where each link points. The reverse question, which angles put the foot at a chosen point, is inverse kinematics (Stage 3).',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'Where is the foot?',
   predictQ: 'The links are <b>L1 = 62</b>, <b>L2 = 76</b> and <b>L3 = 132 mm</b>. With all three angles at 0 (leg stretched straight out and level), how far is the foot from the coxa axis? And in the standing pose (0°, 30°, 105°), is the foot above or below the hip?',
   predictA: 'Straight out: 62 + 76 + 132 = <b>270 mm</b>. In the standing pose the femur points 30° up, but the tibia bends 105° down from it, so the tibia ends up pointing 75° <em>below</em> horizontal. The foot lands at <b>(162, 0, −89.5)</b>: 162 mm out and 89.5 mm below the hip. You’ll compute this yourself in Step 2.',
@@ -139,7 +139,7 @@ zh: {
   labelCap: 'rookidroid 对同样三个关节的叫法：Joint 1、2、3。',
   s1p2: '<b>运动学</b>（kinematics）研究运动的几何：东西在哪、怎么动，不管背后的力。<b>正运动学</b>（forward kinematics，FK）从关节角求脚尖位置：给定三个角，脚尖在哪？不用猜，也不用搜索，只要把每个连杆指向哪里加起来。反过来的问题，“哪组角能把脚尖放到指定点”，是逆运动学（阶段 3）。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '脚尖在哪？',
   predictQ: '三段连杆长 <b>L1 = 62</b>、<b>L2 = 76</b>、<b>L3 = 132 mm</b>。三个角都是 0（腿水平伸直）时，脚尖离 coxa 轴多远？站立姿态 (0°, 30°, 105°) 时，脚尖在髋的上方还是下方？',
   predictA: '伸直时：62 + 76 + 132 = <b>270 mm</b>。站立姿态下 femur 向上 30°，但 tibia 又从 femur 的方向往下弯了 105°，所以 tibia 最后指向水平线<em>下方</em> 75°。脚尖落在 <b>(162, 0, −89.5)</b>：往外 162 mm，比髋低 89.5 mm。第 2 步你会自己算出来。',

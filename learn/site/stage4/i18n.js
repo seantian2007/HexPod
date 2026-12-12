@@ -19,7 +19,7 @@ en: {
   q2Card: '<b>Strength</b><br>“The ground pushes up on the foot with 7 N. How hard must each servo push back?”<br><br>τ = Jᵀ · F',
   s1p2: 'Every symbol is defined before we use it. Already comfortable with derivatives and matrices? Skip Steps 1 and 2.',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'How much weight is on each foot?',
   predictQ: 'Our robot weighs about <b>2.2 kg</b> (our estimate). While walking with a tripod gait, only three feet touch the ground: R1, L2 and R3. How much of the weight does each of those three feet carry?',
   predictA: 'Exactly <b>one third each</b>, about 7.2 N per foot: the three feet form an equilateral triangle centred under the body (Step 8). “Half on the side with two feet” comes from picturing a rectangular robot; ours is a hexagon.',
@@ -157,7 +157,7 @@ zh: {
   q2Card: '<b>力气</b><br>“地面用 7 N 的力把脚往上顶，每个舵机要使多大劲顶回去？”<br><br>τ = Jᵀ · F',
   s1p2: '每个符号都会先定义再使用。已经熟悉导数和矩阵？可以跳过第 1、2 步。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '每只脚扛多少重量？',
   predictQ: '我们的机器人大约 <b>2.2 kg</b>（估计值）。用 tripod 步态走路时，只有三只脚着地：R1、L2、R3。这三只脚各扛多少重量？',
   predictA: '<b>正好各三分之一</b>，每只脚约 7.2 N：三只脚在机身正下方组成一个正三角形（第 8 步）。“有两只脚的那一侧扛一半”是把机器人想成了长方形；我们的是六边形。',

@@ -26,6 +26,7 @@
   <figcaption><span data-i18n="heroCap"></span> <span class="credit" data-i18n="credRk"></span></figcaption></figure>
   </div>
 </header>
+<aside class="before" id="before"></aside>
 <main>
 <section>
   <h2><span class="step" data-i18n="s1step"></span><span data-i18n="s1h"></span></h2>
@@ -203,6 +204,30 @@
 </section>
 
 <section>
+  <h2><span class="step" data-i18n="mgstep"></span><span data-i18n="mgh"></span></h2>
+  <p data-i18n="mgp1"></p>
+  <ol class="steps">
+    <li data-i18n="mg1"></li>
+    <li data-i18n="mg2"></li>
+    <li data-i18n="mg3"></li>
+    <li data-i18n="mg4"></li>
+  </ol>
+  <pre class="cmd">1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500,1500</pre>
+  <ol class="steps" start="5">
+    <li data-i18n="mg5"></li>
+    <li data-i18n="mg6"></li>
+  </ol>
+  <pre class="cmd">import time
+from utils.link import Link
+link = Link()                       <span data-i18n="mgc1"></span>
+link.send_pulses([1500] * 18)
+time.sleep(0.2)
+print(link.ser.readline())          <span data-i18n="mgc2"></span></pre>
+  <div class="robot"><span class="t" data-i18n="checkT2"></span><span data-i18n="mgcheck"></span></div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="mgtrap"></span></div>
+</section>
+
+<section>
   <h2><span class="step" data-i18n="s7step"></span><span data-i18n="s7h"></span></h2>
   <p data-i18n="s7p1"></p>
   <div class="two">
@@ -234,6 +259,7 @@
 <div class="sitefoot" id="sitefoot"></div>
 </div>
 <script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
 <script src="../assets/core.js"></script>
 </body>
 </html>

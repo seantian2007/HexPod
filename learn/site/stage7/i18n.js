@@ -28,7 +28,7 @@ en: {
   agcCap: 'The Apollo Guidance Computer: about 2 MHz, 4 KB of RAM. Our ESP32 runs at 240 MHz with 520 KB. Being real-time is about organisation, not speed.',
   s0p3: 'Real-time does not mean “fast”. It means <b>predictable</b>: every frame finishes before its deadline, every time, even when something else is going on.',
 
-  prdstep: 'Before we start · Predict',
+  prdstep: 'First, a prediction',
   prdh: 'What does delay(20) really give you?',
   predictQ: 'A loop does 3 ms of work and then calls <code>delay(20)</code>, which waits 20 ms. How many times per second does the loop run? The goal was 50.',
   predictA: 'Each turn takes 3 + 20 = <b>23 ms</b>, so the loop runs about <b>43 times per second</b>, not 50. A gait planned for 50 Hz now plays 13% slow, and if the work time changes, the speed changes with it. Step 2 fixes this with an “alarm clock”.',
@@ -198,7 +198,7 @@ zh: {
   agcCap: '阿波罗导航计算机：约 2 MHz，4 KB 内存。我们的 ESP32 是 240 MHz、520 KB。实时靠的是组织方式，不是速度。',
   s0p3: '实时（real-time）不是“快”，而是<b>可预测</b>：每一帧都在 deadline 之前完成，每次都是，哪怕同时还有别的事在发生。',
 
-  prdstep: '开始之前 · 先猜',
+  prdstep: '先猜一猜',
   prdh: 'delay(20) 到底给了你什么？',
   predictQ: '一个循环每次做 3 ms 的工作，然后调用 <code>delay(20)</code> 等 20 ms。这个循环每秒跑多少次？目标是 50 次。',
   predictA: '每一圈是 3 + 20 = <b>23 ms</b>，所以每秒约 <b>43 次</b>，不是 50。按 50 Hz 设计的步态会慢 13%，而且工作时间一变，速度也跟着变。第 2 步用“闹钟”来解决这个问题。',

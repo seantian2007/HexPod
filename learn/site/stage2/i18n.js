@@ -22,7 +22,7 @@ en: {
   eScale: 'scale', eScaleF: 'fix: slope (Stage 0)',
   errCap: 'Grey dashed: perfect. Orange: what an uncalibrated joint does. Calibration measures the orange line for every joint and undoes it.',
 
-  s2step: 'Before we start · Predict',
+  s2step: 'First, a prediction',
   s2h: 'How close can the horn get by itself?',
   predictQ: 'A servo’s output shaft has <b>25 teeth</b>, and the horn can only slide on in whole teeth. If you pick the best possible tooth, what’s the worst error that can be left over?',
   predictA: '360° / 25 = <b>14.4° per tooth</b>. The best tooth is at most half a tooth away: <b>±7.2°</b>. On our leg 1° at a joint moves the foot about 2.5 mm, so that would be up to 18 mm. Much too much. The rest has to be fixed in software, which is what µs₀ is for.',
@@ -147,7 +147,7 @@ zh: {
   eScale: '比例', eScaleF: '修正：斜率（阶段 0）',
   errCap: '灰色虚线：完美。橙色：没标定的关节实际的样子。标定就是为每个关节测出这条橙线，再把它抵消掉。',
 
-  s2step: '开始之前 · 先猜一猜',
+  s2step: '先猜一猜',
   s2h: '只靠舵盘能装多准？',
   predictQ: '舵机输出轴有 <b>25 个齿</b>，舵盘只能整齿地插上去。如果选了最好的那个齿，最坏还剩多大误差？',
   predictA: '360° / 25 = <b>每齿 14.4°</b>。最好的齿最多差半个齿：<b>±7.2°</b>。在我们的腿上，关节差 1° 脚尖大约差 2.5 mm，那就是最多 18 mm，太多了。剩下的只能在软件里修，这正是 µs₀ 的作用。',

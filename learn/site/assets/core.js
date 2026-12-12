@@ -5,6 +5,7 @@ const LANG_NAMES = { en: 'English', zh: '中文' };
 
 const STAGES = [
   { id: 'home', href: '', n: '⌂' },
+  { id: 'setup', href: 'setup/', n: '▶' },
   { id: 'build', href: 'build/', n: '⚙' },
   { id: 's0', href: 'stage0/', n: '0' },
   { id: 's1', href: 'stage1/', n: '1' },
@@ -21,7 +22,7 @@ const STAGES = [
 const COMMON_I18N = {
   en: {
     langLabel: 'Language',
-    n_home: 'Home', n_build: 'Build the robot', n_s0: 'Servos & power', n_s1: 'Forward kinematics', n_s2: 'Calibration',
+    n_home: 'Home', n_setup: 'Set up your computer', n_build: 'Build the robot', n_s0: 'Servos & power', n_s1: 'Forward kinematics', n_s2: 'Calibration',
     n_s3: 'Inverse kinematics', n_s4: 'Jacobian & forces', n_s5: 'Body kinematics', n_s6: 'Walking gaits',
     n_s7: 'Real-time on ESP32', n_s8: 'Sensing the body', n_s9: 'Where am I? Estimation',
     stage: 'Stage', soon: 'coming soon',
@@ -36,7 +37,7 @@ const COMMON_I18N = {
   },
   zh: {
     langLabel: '语言',
-    n_home: '首页', n_build: '组装机器人', n_s0: '舵机与电源', n_s1: '正运动学', n_s2: '标定',
+    n_home: '首页', n_setup: '配置电脑', n_build: '组装机器人', n_s0: '舵机与电源', n_s1: '正运动学', n_s2: '标定',
     n_s3: '逆运动学', n_s4: 'Jacobian 与受力', n_s5: '机身运动学', n_s6: '步态',
     n_s7: 'ESP32 实时控制', n_s8: '感知自己的身体', n_s9: '我在哪？状态估计',
     stage: '阶段', soon: '即将推出',
@@ -59,7 +60,7 @@ const Site = (() => {
     const q = new URLSearchParams(location.search).get('lang'), s = localStorage.getItem('hexpod-lang');
     lang = (q && COMMON_I18N[q]) ? q : (s && COMMON_I18N[s]) ? s : 'en';
   } catch (e) { }
-  const dict = l => Object.assign({}, COMMON_I18N[l] || {}, (typeof PAGE_I18N !== 'undefined' && PAGE_I18N[l]) || {});
+  const dict = l => Object.assign({}, COMMON_I18N[l] || {}, (typeof BEFORE_I18N !== 'undefined' && BEFORE_I18N[l]) || {}, (typeof PAGE_I18N !== 'undefined' && PAGE_I18N[l]) || {});
   let D = dict(lang), EN = dict('en');
   const t = k => (D[k] != null ? D[k] : (EN[k] != null ? EN[k] : k));
 
@@ -88,6 +89,8 @@ const Site = (() => {
       pager.innerHTML = (prev ? `<a href="${ROOT}${prev.href}index.html">← ${lab(prev)}</a>` : '<span></span>') +
         (next ? `<a href="${ROOT}${next.href}index.html">${lab(next)} →</a>` : `<a href="${ROOT}index.html"><span data-i18n="n_home"></span> →</a>`);
     }
+    const bf = document.getElementById('before');
+    if (bf) bf.innerHTML = `<span class="t" data-i18n="bfT"></span><div data-i18n="bf_${PAGE}"></div>`;
     const foot = document.getElementById('sitefoot');
     if (foot) foot.innerHTML = '<p data-i18n="footNote"></p>';
   }

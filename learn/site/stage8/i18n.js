@@ -26,7 +26,7 @@ en: {
   nd5a: 'How far have I walked?', nd5b: 'position', nd5c: 'none directly: an IMU cannot measure it (Stage 9)',
   s0p3: 'The last row matters. No cheap sensor tells the robot where it is. An accelerometer would need to be integrated twice to give position, and as Step 3 shows, even integrating once lets small errors grow. Stage 9 deals with that.',
 
-  prdstep: 'Before we start · Predict',
+  prdstep: 'First, a prediction',
   prdh: 'What does an accelerometer read at rest?',
   predictQ: 'The robot stands perfectly still on a flat floor. Its accelerometer’s z axis points straight up. What does it read: 0, +9.81 m/s², or −9.81 m/s²?',
   predictA: '<b>+9.81 m/s²</b>, as if the robot were accelerating <i>upwards</i> at 1 g. An accelerometer cannot feel gravity itself (gravity pulls on its insides and its case equally); it feels the <b>floor pushing up</b>. In free fall it would read 0. Step 2 builds on this.',
@@ -189,7 +189,7 @@ zh: {
   nd5a: '我走了多远？', nd5b: '位置', nd5c: '没有能直接测的：IMU 测不了（阶段 9）',
   s0p3: '最后一行很重要。没有哪个便宜的传感器能告诉机器人它在哪里。加速度计要积分两次才能得到位置，而第 3 步会看到，哪怕只积分一次，小误差也会越积越大。阶段 9 专门处理这个问题。',
 
-  prdstep: '开始之前 · 先猜',
+  prdstep: '先猜一猜',
   prdh: '静止时加速度计读多少？',
   predictQ: '机器人一动不动地站在平地上，加速度计的 z 轴竖直朝上。它读到的是 0、+9.81 m/s² 还是 −9.81 m/s²？',
   predictA: '<b>+9.81 m/s²</b>，就好像机器人在以 1 g <i>向上</i>加速。加速度计感觉不到重力本身（重力对它内部和外壳拉得一样），它感觉到的是<b>地面在往上推</b>。自由落体时它会读 0。第 2 步就建立在这一点上。',
