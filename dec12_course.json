@@ -1,0 +1,91 @@
+{
+ "names": [
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "G",
+  "H",
+  "I",
+  "J"
+ ],
+ "walls": [
+  133.0,
+  102.9,
+  53.0,
+  69.0,
+  71.0,
+  70.0,
+  76.0,
+  52.0,
+  152.1,
+  212.0
+ ],
+ "turns": [
+  45.8,
+  45.3,
+  90.0,
+  -89.9,
+  -90.9,
+  90.9,
+  89.8,
+  22.1,
+  64.2,
+  92.6
+ ],
+ "headings_deg": [
+  179.2,
+  225.1,
+  270.4,
+  0.4,
+  270.5,
+  179.6,
+  270.5,
+  0.3,
+  22.4,
+  86.7
+ ],
+ "measured": {
+  "walls_cm": [
+   133.0,
+   103.0,
+   53.0,
+   69.0,
+   71.0,
+   70.0,
+   76.0,
+   52.0,
+   152.0,
+   212.0
+  ],
+  "compass_deg": [
+   180.0,
+   225.0,
+   270.0,
+   0.0,
+   270.0,
+   180.0,
+   270.0,
+   0.0,
+   22.0,
+   88.0
+  ],
+  "misclosure_cm": 7.6
+ },
+ "heights_cm": [
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null,
+  null
+ ],
+ "start": null,
+ "note": "Sean 2026-12-12, tape + compass; closure error distributed by weighted LS (tape 1.0 cm, compass 3.0 deg). turns + = right (concave), at the end of each wall (A->B ... J->A). Start pose not measured yet."
+}
