@@ -106,6 +106,8 @@ SHALLOW_TURN_MAX = 60.0 # deg: a shallow corner's stepped turn gives up past thi
 # Shallow concave corners: the L-path front probe (side G) touches a wall ahead-LEFT. A second G probe
 # with the bend G_FWD2 (30 mm further back) gives a second point; the two give the new wall's direction.
 SHALLOW_MIN, SHALLOW_MAX = 8.0, 70.0   # deg: a believable two-point angle; else one TURN_STEP and A/P
+G_BEND_AHEAD = 8.0      # mm: a G contact at most this far past the bend = a wall straight ahead (Dec 13 sim F->G: 76.7)
+SHALLOW_CHECK_AHEAD = 20.0  # deg: a two-point angle steeper than this -> look straight ahead (F) before turning
 SHALLOW_STEEP = 35.0    # deg: a two-point angle steeper than this is a normal corner (45/64/90): ignore the
                         # ahead-left contacts on this wall and walk on to the straight-ahead contact, which
                         # keeps the front-leg corner calibration (the Dec 12 field's 45 deg corners)
@@ -577,6 +579,10 @@ class LoopFollower(x8.Follower):
         the rear leg has a wall to probe along at a shallow corner."""
         yaw_old = self.wall_yaw if self.wall_yaw is not None else self.bot.yaw()
         q1 = self.pending[-1]
+        if f['ext'] <= x8.G_FWD + G_BEND_AHEAD:
+            # touched within a few mm past the bend: the wall is (almost) straight ahead, a normal corner
+            self.log(ev='shallow_bend_ahead', ext=f['ext'])
+            return self.concave(x8.front_gap(x8.G_FWD))
         g2 = self.front_g(x8.G_FWD2)
         theta = None
         if g2['contact'] and not g2.get('left'):
@@ -587,9 +593,10 @@ class LoopFollower(x8.Follower):
             theta = x9_close.wrap(math.degrees(math.atan2(q1[1] - q2[1], q1[0] - q2[0])) - yaw_old)
         self.log(ev='shallow', theta=round(theta, 1) if theta is not None else None,
                  q1=(round(q1[0]), round(q1[1])))
-        if theta is None:
+        if theta is None or -theta > SHALLOW_CHECK_AHEAD:
             # Dec 12 (F->G, J->A): the second G probe missed, the shallow path turned anyway and the walk met
             # a wall straight ahead at once: a normal corner that lost its calibration. Look straight first.
+            # Dec 13 sim: also when the two G points give a steepish angle (a 90 deg wall touched near the bend)
             f3 = self.bot.probe('F', max_mm=x8.FRONT_MAX, lift_mm=x8.FRONT_LIFT, v_fast=x8.FRONT_V,
                                 slow_from=x8.FRONT_MAX)
             if f3['contact']:

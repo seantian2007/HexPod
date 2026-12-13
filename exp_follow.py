@@ -116,6 +116,12 @@ class ExpFollower(x9_loop.LoopFollower):
                  corr=round(corr, 1), clipped=int(corr != want))
 
     def concave(self, fgap):
+        if getattr(self.a, 'end_ap', True):
+            # Dec 13 sim: lateral slip (10-15 % per walk) leaves a wall's ANGLE to its A/P readings; the settle
+            # A/P at the wall's start was the only one. One more A/P at its end pins the angle (two probes).
+            w = self.bot.wall_angle(self.last_gap)
+            self.log(ev='end_ap', deg=round(w['deg'], 1) if w else None,
+                     gap_a=round(w['gap_a'], 1) if w else None, gap_p=round(w['gap_p'], 1) if w else None)
         if self.cal is not None:
             print(f'  corner calibration, front leg: wall {self.widx}')
             res = self.cal.run('F')
@@ -295,6 +301,8 @@ def parse(desc, cal):
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
+    ap.add_argument('--no-end-ap', dest='end_ap', action='store_false',
+                    help='skip the A/P on the old wall at each concave corner (before the calibration)')
     ap.add_argument('--truth', default='dec12_course.json', help='course tape measurements for the map report ("" = none)')
     ap.add_argument('--no-view', action='store_true',
                     help='no live map window (the view is still recorded: python3 -m utils.live_view <run>)')

@@ -61,13 +61,14 @@ ABLATIONS = {
     # Dec 13 (lap 3 on): no exp1 slope model, the walls' s from the lap itself only: the 'cont' moves of the front
     # calibrations' equal-move pairs and the wall-end sweep calibrations (edge_cal), s_w ~ shared mean
     'incal': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True),
+    'incal_L': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True, CALL_LOSS=True),
 }
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
 SIG_FRONT = 5.0         # front contact (X8a residual std 5)
 SIG_ODO_ALONG = 0.03    # share of the forward distance not explained by s_w (within-wall s 2-3 %)
 SIG_ODO_BACK = 0.08     # extra for walking backward (different scale)
-SIG_ODO_LAT = 0.15      # share of the forward distance, sideways (slip left after the EKF steering)
+SIG_ODO_LAT = float(os.environ.get("BE_SIG_LAT", "0.15"))      # share of the forward distance, sideways (slip left after the EKF steering)
 SIG_STRAFE = 0.30       # share of a strafe
 SIG_ODO_MIN = 3.0
 SIG_TURN_SHIFT = 25.0   # mm, turn shift (X3: 36-54 mm per right turn, compensated, scatter ~20)
@@ -218,9 +219,10 @@ ENV = os.environ
 # CAL_S off (Dec 13): the corner calibrations' s_fwd (short walks next to the end wall) came out ~0.95 where the
 # walls need ~1.15; as priors on the wall scale they made 3 of 3 runs worse (lap1 r1 13.4 -> 14.5 %, lap1 r2
 # 2.0 -> 2.7, lap2 r1 14.4 -> 17.0). The calibration blocks still count as displacement factors (CALMOVE).
-OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False)
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False, CALL_LOSS=False, SHIFT_BIG=False, COV2=False)
 SIG_INCAL_ONE = 0.08    # one in-lap scale estimate (pair cont: 25 mm moves, gap sd ~3 mm; edge: ~55 mm, sweep ~2 mm)
 SIG_INCAL_MIN = 0.03
+SIG_INCAL_OBLIQUE = 0.06
 SIG_S_MEAN = 0.10       # incal: each wall's s around the lap's shared mean s_bar (free)
 _ABL = {}
 
@@ -356,6 +358,10 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         u = {}                               # wall -> [fwd x, fwd y, |fwd|, |back|]
         strafe = np.zeros(2)
         strL = np.zeros(2); strR = np.zeros(2)
+        callF = np.zeros(2); callB = np.zeros(2)   # CALL_LOSS: sum of the unit heading at each walk call's start
+        big_right = 0.0                             # SHIFT_BIG: deg of right turns made in single turns >= 45 deg
+        Msig = np.zeros((2, 2))                     # COV2: sum of each move's sigma matrix, rotated to its heading
+        chunk, chunk_still = 0.0, 0
         lat_tot = 0.0
         y0 = fr.yaw[ia]
         turn_max = 0.0
@@ -368,6 +374,11 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             d = math.radians(fr.yaw[t - 1] - y0)
             c, s = math.cos(d), math.sin(d)
             walking = abs(F['vx'][t]) > 1e-3 or abs(bx) > abs(by)
+            if abs(F['vx'][t]) > 1e-3 and abs(F['vx'][t - 1]) <= 1e-3:     # a walk call starts here
+                if F['vx'][t] > 0:
+                    callF += (c, s)
+                else:
+                    callB += (c, s)
             if abs(bx) > 1e-6 and walking:
                 w = wmap(wall_at(F['frame'][t]))
                 v = u.setdefault(w, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
@@ -378,13 +389,30 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                     v[4] += c * bx
                     v[5] += s * bx
                 v[2 if bx > 0 else 3] += abs(bx)
+                sa = SIG_ODO_ALONG + (SIG_ODO_BACK if bx < 0 else 0.0)
+                Rm = np.array([[c, -s], [s, c]])
+                Msig += abs(bx) * (Rm @ np.diag([sa, SIG_ODO_LAT]) @ Rm.T)
             elif abs(by) > 1e-6:
                 k = sl if by > 0 else sr
                 strafe += k * np.array([-s * by, c * by])
                 if by > 0: strL += np.array([-s * by, c * by])
                 else: strR += np.array([-s * by, c * by])
                 lat_tot += abs(by)
+                Rm = np.array([[c, -s], [s, c]])
+                Msig += abs(by) * (Rm @ np.diag([SIG_STRAFE * 0.5, SIG_STRAFE]) @ Rm.T)
             turn_max = max(turn_max, abs(fr.yaw[t] - y0))
+            # one in-place turn = yaw change with no translation, pauses < 0.15 s allowed (as the robot's turn()
+            # with its settle correction); the robot undoes the shift only after turns >= 45 deg (TURN_COMP_MIN)
+            trans = abs(F['vx'][t]) > 1e-3 or abs(F['vy'][t]) > 1e-3
+            if abs(F['w'][t]) > 1e-3:
+                chunk += fr.yaw[t] - fr.yaw[t - 1]
+                chunk_still = 0
+            else:
+                chunk_still += 1
+            if trans or chunk_still > 7 or t == ib:
+                if chunk <= -45.0:
+                    big_right += -chunk
+                chunk = 0.0
         dyaw = fr.yaw[ib] - fr.yaw[ia]
         ov = None
         def cg(st):
@@ -400,7 +428,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             cot = 1.0 / math.tan(math.radians(abs(c_))) if c_ is not None and 35 <= abs(c_) <= 150 else 0.0
             lat = float(strafe[1])
             ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
-        segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov))
+        segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov,
+                         callF=callF, callB=callB, big_right=big_right, Msig=Msig))
 
     # ---- wall slopes from the follower's walk rows
     slopes = {}
@@ -419,6 +448,10 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     S = {w: G.var(1, 1e-6)[0] for w in scale_walls}
     SB = G.var(1, 1e-6)[0]
     SL_, SR_ = G.var(1, 1e-6)[0], G.var(1, 1e-6)[0]
+    LF, LB = G.var(1, 1e-4)[0], G.var(1, 1e-4)[0]   # CALL_LOSS: mm lost at the start of every walk call
+    lf0, lb0 = float(ENV.get('LF0', '10')), float(ENV.get('LB0', '10'))
+    if not flag('CALL_LOSS'):
+        lf0 = lb0 = 0.0
     sback0 = float(ENV.get('SBACK_FIX', ENV.get('SBACK0', '0.75')))
     sl0, sr0 = (float(ENV.get('SL_FIX', sl)), float(ENV.get('SR_FIX', sr)))
 
@@ -430,6 +463,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         s0[w] = odo_fixed if abl['fixed'] else sm['A'] + sm['B'] * th
         x0[S[w]] = s0[w]
     x0[SB], x0[SL_], x0[SR_] = sback0, sl0, sr0
+    x0[LF], x0[LB] = lf0, lb0
     p = np.zeros(2)
     psi = math.radians(fr.yaw[stops[0]['row']])
     for k, st in enumerate(stops):
@@ -438,6 +472,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             sg = segs[k]
             loc = sum((s0[w] * np.array(v[:2]) + sback0 * np.array(v[4:6]) for w, v in sg['u'].items()), np.zeros(2))
             loc = loc + (sl0 * sg['strL'] + sr0 * sg['strR'] if flag('STRAFE') else sg['strafe'])
+            loc = loc - lf0 * sg['callF'] + lb0 * sg['callB']
             if flag('CALMOVE'):
                 def cg(st):
                     for c in st['contacts']:
@@ -476,7 +511,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     G.add(st0, lambda v, psi0=psi0: np.array([v[0], v[1], 10 * wrap(v[2] - psi0)]), [1.0, 1.0, 10 * 1e-3], 'anchor')
     for k, sg in enumerate(segs):
         ws = sorted(sg['u'])
-        idx = P[k] + P[k + 1] + [S[w] for w in ws] + [SB, SL_, SR_]
+        idx = P[k] + P[k + 1] + [S[w] for w in ws] + [SB, SL_, SR_, LF, LB]
         U = [np.array(sg['u'][w][:2]) for w in ws]
         UB = sum((np.array(sg['u'][w][4:6]) for w in ws), np.zeros(2))
         stL, stR = sg['strL'], sg['strR']
@@ -486,20 +521,23 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         sx = SIG_ODO_MIN + SIG_ODO_ALONG * fwd + SIG_ODO_BACK * back + SIG_STRAFE * sg['lat'] * 0.5
         sy = SIG_ODO_MIN + SIG_ODO_LAT * (fwd + back) + SIG_STRAFE * sg['lat']
         turned, dyaw = sg['turned'], sg['dyaw']
+        sts = 0.0
         if turned:
-            sx, sy = math.hypot(sx, SIG_TURN_SHIFT), math.hypot(sy, SIG_TURN_SHIFT)
+            sts = SIG_TURN_SHIFT if dyaw < 0 or not flag('SHIFT_BIG') else float(ENV.get('SIG_SHIFT_L', '10'))
+            sx, sy = math.hypot(sx, sts), math.hypot(sy, sts)
         strafe = sg['strafe']
 
         kk = float(ENV.get('SIGK', str(SIG_ODO_K)))
         sx, sy = sx * kk, sy * kk
-        def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw, UB=UB, stL=stL, stR=stR, use_str=use_str):
+        def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw, UB=UB, stL=stL, stR=stR, use_str=use_str,
+                cF=sg['callF'], cB=sg['callB'], big_right=sg['big_right']):
             pa, psa, pb, psb = v[0:2], v[2], v[3:5], v[5]
             pred = (v[6 + n + 1] * stL + v[6 + n + 2] * stR) if use_str else strafe.copy()
-            pred = pred + v[6 + n] * UB
+            pred = pred + v[6 + n] * UB - v[6 + n + 3] * cF + v[6 + n + 4] * cB
             for j in range(n):
                 pred = pred + v[6 + j] * U[j]
             if turned and dyaw < 0:               # right turn: the body centre shifts (x3_odo)
-                k_ = abs(dyaw) / 90.0
+                k_ = (big_right / 90.0) if flag('SHIFT_BIG') else abs(dyaw) / 90.0
                 # the shift is not in the commanded odometry; the follower's walk back (undo_turn_shift)
                 # is, so the two cancel when the shift is as calibrated
                 pred = pred + np.array(shift_r) * k_
@@ -510,6 +548,15 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 pa, psa, pb = v[0:2], v[2], v[3:5]
                 return np.array([(rot(psa).T @ (pb - pa))[0] - dx, r[1]])
             G.add(idx, odo2, [4.0, sy], 'odo')
+        elif flag('COV2'):
+            # Dec 13 sim: a segment with a turn (convex corner: ~700 mm forward, a 90 deg turn, more forward)
+            # had sx/sy split in the frame BEFORE the turn, so the walk along the NEW wall got the 15 % lateral
+            # sigma (~17 cm) and the lap's misclosure piled up in E and F. Each move's along/lateral sigma is
+            # now rotated to its own heading (fully correlated within the segment, as sx/sy were).
+            iso = SIG_ODO_MIN ** 2 + ((sts if turned else 0.0) ** 2)
+            Sg = (kk ** 2) * (sg['Msig'] @ sg['Msig'].T + iso * np.eye(2))
+            Wm = np.linalg.inv(np.linalg.cholesky(Sg))
+            G.add(idx, lambda v, odo=odo, Wm=Wm: Wm @ odo(v), [1.0, 1.0], 'odo')
         else:
             G.add(idx, odo, [sx, sy], 'odo')
         sgy = math.radians(SIG_GYRO + 0.01 * abs(dyaw))
@@ -529,6 +576,11 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         G.add([SB], lambda v, s=sback0: v[0] - s, 1e-4, 'fixed')
     else:
         G.add([SB], lambda v, s=sback0: v[0] - s, float(ENV.get('SBACK_SIG', '0.3')), 'sback')
+    for var, l0, key in ((LF, lf0, 'LF'), (LB, lb0, 'LB')):
+        if not flag('CALL_LOSS') or key + '_FIX' in ENV:
+            G.add([var], lambda v, s=float(ENV.get(key + '_FIX', l0)): v[0] - s, 1e-3, 'fixed')
+        else:
+            G.add([var], lambda v, s=l0: v[0] - s, float(ENV.get(key + '_SIG', '15')), 'call_loss')
     for var, s0_, fixk in ((SL_, sl0, 'SL_FIX'), (SR_, sr0, 'SR_FIX')):
         if fixk in ENV or not flag('STRAFE'):
             G.add([var], lambda v, s=s0_: v[0] - s, 1e-4, 'fixed')
@@ -549,25 +601,45 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         for e in evs:
             # Dec 13: only moves made with the wall walk's own call count (s depends on the call): the front
             # calibration's matched steps ('match'); lap 3's 25 mm pairs only with BE_INCAL_PAIRS=1
-            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('wall') not in obl:
-                vals = [p['s'] for p in e.get('match') or []]
+            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and (e.get('wall') not in obl or
+                                                                          ENV.get('INCAL_OBLIQUE') == '1'):
+                vals = [(p['s'], p['ux'], e.get('wall') in obl) for p in e.get('match') or []]
                 if not vals and ENV.get('INCAL_PAIRS') == '1':
-                    vals = [p['s'] for p in e.get('pair_cont') or []]
+                    vals = [(p['s'], p['ux'], False) for p in e.get('pair_cont') or []]
                 if vals:
                     inc.setdefault(wmap(e['wall']), []).extend(vals)
-            if e.get('ev') == 'step' and e.get('step_ev') == 'edge_cal_result' and e.get('s'):
-                inc.setdefault(wmap(e['wall']), []).extend(e['s'])
+            if e.get('ev') == 'step' and e.get('step_ev') == 'edge_cal' and e.get('s'):
+                inc.setdefault(wmap(e['wall']), []).append((e['s'], e['ux'], False))
+        for item in filter(None, ENV.get('INCAL_EXTRA', '').split(',')):   # debug: w:s:u injected measurements
+            w_, s_, u_ = item.split(':')
+            inc.setdefault(int(w_), []).append((float(s_), float(u_), False))
+        # backward walk scale from the calibrations' backward moves (probe-measured, Dec 13 sim: the prior 0.75 +- 0.3
+        # alone let s_back drift to 0.66 vs 0.86 true and the long back-ups at convex corners went wrong)
+        bks = [p['s'] for e in evs if e.get('ev') == 'cal_result' for p in e.get('pairs') or []
+               if p.get('ux', 0) < -15 and 0.2 < p['s'] < 2.0]
+        if len(bks) >= 3:
+            med = float(np.median(bks))
+            mad = float(np.median(np.abs(np.array(bks) - med))) * 1.48
+            G.add([SB], lambda v, s=med: v[0] - s, max(0.03, mad / math.sqrt(len(bks)) * 2), 'incal_back')
         SBAR = G.var(1, 1e-6)[0]
-        x0 = np.append(x0, float(np.mean([v for vs in inc.values() for v in vs])) if inc else 1.15) \
+        x0 = np.append(x0, float(np.mean([v[0] for vs in inc.values() for v in vs])) if inc else 1.15) \
             if len(x0) < G.n else x0
         for w in scale_walls:
             G.add([S[w], SBAR], lambda v: v[0] - v[1], SIG_S_MEAN, 'incal_mean')
         for w, vs in inc.items():
             if w not in S or not vs:
                 continue
-            sd = float(np.std(vs)) if len(vs) > 1 else SIG_INCAL_ONE
-            sig = max(SIG_INCAL_MIN, max(sd, SIG_INCAL_ONE / 2) / math.sqrt(len(vs)))
-            G.add([S[w]], lambda v, s=float(np.mean(vs)): v[0] - s, sig, 'incal')
+            ss = [v[0] for v in vs]
+            sd = float(np.std(ss)) if len(ss) > 1 else SIG_INCAL_ONE
+            sig = max(SIG_INCAL_MIN, max(sd, SIG_INCAL_ONE / 2) / math.sqrt(len(ss)))
+            if any(v[2] for v in vs):            # on an oblique end wall (35-70 deg): sideways slip biases it
+                sig = max(sig, SIG_INCAL_OBLIQUE)
+            if flag('CALL_LOSS'):
+                # a measured move: real = s_w u - L, so the measured s = s_w - L / u
+                iu = float(np.mean([1.0 / v[1] for v in vs]))
+                G.add([S[w], LF], lambda v, s=float(np.mean(ss)), iu=iu: v[0] - v[1] * iu - s, sig, 'incal')
+            else:
+                G.add([S[w]], lambda v, s=float(np.mean(ss)): v[0] - s, sig, 'incal')
             n_cal += 1
     if abl['cal'] and not abl['fixed'] and flag('CAL_S'):
         oblique = {e['wall'] - 1 for e in evs if e.get('ev') == 'cal_oblique' and 'wall' in e}
@@ -588,7 +660,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
-    return G, x0, dict(P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls), info
+    return G, x0, dict(P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
+                       segs=segs, shift_r=shift_r), info
 
 
 # ---------------------------------------------------------------- map from the solution
