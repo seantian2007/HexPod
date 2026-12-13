@@ -219,7 +219,7 @@ ENV = os.environ
 # CAL_S off (Dec 13): the corner calibrations' s_fwd (short walks next to the end wall) came out ~0.95 where the
 # walls need ~1.15; as priors on the wall scale they made 3 of 3 runs worse (lap1 r1 13.4 -> 14.5 %, lap1 r2
 # 2.0 -> 2.7, lap2 r1 14.4 -> 17.0). The calibration blocks still count as displacement factors (CALMOVE).
-OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False, CALL_LOSS=False, SHIFT_BIG=False, COV2=False)
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False, CALL_LOSS=False, SHIFT_BIG=False, COV2=False, OBL_SIG=False)
 SIG_INCAL_ONE = 0.08    # one in-lap scale estimate (pair cont: 25 mm moves, gap sd ~3 mm; edge: ~55 mm, sweep ~2 mm)
 SIG_INCAL_MIN = 0.03
 SIG_INCAL_OBLIQUE = 0.06
@@ -415,6 +415,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 chunk = 0.0
         dyaw = fr.yaw[ib] - fr.yaw[ia]
         ov = None
+        cot = 0.0
         def cg(st):
             for c in st['contacts']:
                 if c['side'] == 'CF': return 'F', c['f'][0] - l1x, c['cw']
@@ -429,7 +430,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             lat = float(strafe[1])
             ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
         segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov,
-                         callF=callF, callB=callB, big_right=big_right, Msig=Msig))
+                         callF=callF, callB=callB, big_right=big_right, Msig=Msig, cot=cot))
 
     # ---- wall slopes from the follower's walk rows
     slopes = {}
@@ -547,7 +548,9 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 r = odo(v)
                 pa, psa, pb = v[0:2], v[2], v[3:5]
                 return np.array([(rot(psa).T @ (pb - pa))[0] - dx, r[1]])
-            G.add(idx, odo2, [4.0, sy], 'odo')
+            # on an oblique end wall the probe gap also moves by (sideways slip) x cot|c|: widen the sigma
+            sov = 4.0 + (SIG_ODO_LAT * sg['cot'] * (fwd + back) if flag('OBL_SIG') else 0.0)
+            G.add(idx, odo2, [sov, sy], 'odo')
         elif flag('COV2'):
             # Dec 13 sim: a segment with a turn (convex corner: ~700 mm forward, a 90 deg turn, more forward)
             # had sx/sy split in the frame BEFORE the turn, so the walk along the NEW wall got the 15 % lateral
