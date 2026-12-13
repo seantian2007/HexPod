@@ -83,6 +83,9 @@ def keep_side(bot, run, label, tries=3):
     return g, moved
 
 
+REAR_PROBE = 'R'
+
+
 def one(cal, bot, run, side, k, rows, stops_all, heading):
     acc = bot.standing_accel(2.0)
     th = None
@@ -90,7 +93,7 @@ def one(cal, bot, run, side, k, rows, stops_all, heading):
         th = -math.degrees(math.asin(robot.clip((acc[0] - robot.TILT_B[0]) / robot.GRAVITY, -1, 1)))
     # the slope ALONG the wall: for the rear calibration the robot faces along the wall already,
     # for the front one too (it faces the wall ahead = it walks along the wall it is finishing)
-    res = cal.run(side)
+    res = cal.run(side, probe=REAR_PROBE if side == 'R' else None)
     tr = true_scales(cal.stops, side)
     model = robot.SCALE_S0 + robot.SCALE_K * th if th is not None else None
     row = dict(trial=k, side=side, ok=res['ok'], s_fwd=res['s_fwd'], sem=res['sem'], sd_fwd=res['sd_fwd'],
@@ -114,9 +117,13 @@ def main():
     ap.add_argument('--n', type=int, default=CAL_N, help='round trips per calibration')
     ap.add_argument('--step', type=float, default=CAL_STEP, help='mm per move away from the wall')
     ap.add_argument('--ruler', action='store_true', help='type the true toe-to-wall gap at every stop')
+    ap.add_argument('--rear-probe', choices=['R', 'B'], default='R',
+                    help='rear leg: R = L3 (default), B = R3 (Dec 13 firmware); with --ruler B fits rear_r3')
     ap.add_argument('--turn-room', type=float, default=x8.TOE_RADIUS + 30)
     add_link_args(ap)
     a = ap.parse_args()
+    global REAR_PROBE
+    REAR_PROBE = a.rear_probe
 
     model = calib.apply_slope_model()
     link = open_link(a)
@@ -200,7 +207,7 @@ def main():
         print(txt)
     if a.ruler:
         new = {}
-        for side, key in (('F', 'front'), ('R', 'rear')):
+        for side, key in (('F', 'front'), ('R', 'rear_r3' if REAR_PROBE == 'B' else 'rear')):
             pts = [(st['ruler'], st['ext']) for st in stops if st['side'] == side and st['contact']
                    and st.get('ruler') is not None]
             if len(pts) >= 4:

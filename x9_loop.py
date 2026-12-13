@@ -583,6 +583,16 @@ class LoopFollower(x8.Follower):
             theta = x9_close.wrap(math.degrees(math.atan2(q1[1] - q2[1], q1[0] - q2[0])) - yaw_old)
         self.log(ev='shallow', theta=round(theta, 1) if theta is not None else None,
                  q1=(round(q1[0]), round(q1[1])))
+        if theta is None:
+            # Dec 12 (F->G, J->A): the second G probe missed, the shallow path turned anyway and the walk met
+            # a wall straight ahead at once: a normal corner that lost its calibration. Look straight first.
+            f3 = self.bot.probe('F', max_mm=x8.FRONT_MAX, lift_mm=x8.FRONT_LIFT, v_fast=x8.FRONT_V,
+                                slow_from=x8.FRONT_MAX)
+            if f3['contact']:
+                f4 = self.bot.probe('F', max_mm=min(95.0, f3['ext'] + 15), lift_mm=x8.FRONT_LIFT)
+                if f4['contact']:
+                    self.log(ev='shallow_front_ahead', ext=f4['ext'])
+                    return self.concave(x8.front_gap(f4['ext']))
         if theta is not None and -theta > SHALLOW_STEEP:
             self.log(ev='shallow_steep', theta=round(theta, 1))
             self._ignore_left = True             # a normal corner ahead: the straight probe will meet it

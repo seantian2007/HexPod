@@ -103,8 +103,9 @@ class CornerCal:
         if self.log is not None:
             self.log.ev(kind, **kw)
 
-    def gap(self, side, ext):
-        g = self.gains['front' if side == 'F' else 'rear']
+    def gap(self, side, ext, letter=None):
+        letter = letter or getattr(self, 'letter', side)
+        g = self.gains['front' if side == 'F' else ('rear_r3' if letter == 'B' else 'rear')]
         return (ext - g['b']) / g['a']
 
     def move(self, d):
@@ -123,7 +124,7 @@ class CornerCal:
             # softer, slower contact (see REAR_THRESH): fast only where the wall cannot be yet
             g = self.gains['rear']
             slow = 0.0 if self.expect is None else max(0.0, g['a'] * self.expect + g['b'] - SLOW_MARGIN)
-            r = self.bot.probe(side, thresh_ma=REAR_THRESH, max_mm=95, lift_mm=CAL_LIFT,
+            r = self.bot.probe(getattr(self, 'letter', side), thresh_ma=REAR_THRESH, max_mm=95, lift_mm=CAL_LIFT,
                                v_fast=REAR_FAST, slow_from=slow)
         else:
             r = self.bot.probe(side, max_mm=95, lift_mm=CAL_LIFT)  # slow all the way: most accurate
@@ -131,7 +132,7 @@ class CornerCal:
         rec = dict(label=label, contact=int(r['contact']), ext=round(r['ext'], 1),
                    gap=round(self.gap(side, r['ext']), 1) if r['contact'] else None,
                    odo=(f['odo_x'], f['odo_y'], f['odo_yaw']), imu_yaw=round(f['imu_yaw'], 2),
-                   frame=int(f['frame']) if 'frame' in f else None,
+                   frame=int(f['frame']) if 'frame' in f else None, probe=getattr(self, 'letter', side),
                    along=round(self.along(), 1) if self.along is not None else None,
                    lat=round(self.lat(), 1) if self.lat is not None else None)
         self.expect = rec['gap'] if r['contact'] else None
@@ -240,6 +241,13 @@ class CornerCal:
                  gain=round(gain, 1) if gain is not None else None)
         return self.result(side, ok=False, why=why)
 
+    def stop_probe(self, letter):
+        """One rear probe standing still with leg L3 ('R') or R3 ('B'): the gap (mm) or None. Uses the
+        rear probe line for both legs (R3 is the mirror of L3; check with exp2 --rear-probe B)."""
+        r = self.bot.probe(letter, thresh_ma=REAR_THRESH, max_mm=95, lift_mm=CAL_LIFT, v_fast=REAR_FAST, slow_from=0)
+        self._ev('rear_ap_probe', probe=letter, contact=int(r['contact']), ext=round(r['ext'], 1))
+        return self.gap('R', r['ext'], letter) if r['contact'] else None
+
     def book(self, side):
         """Net forward move of this block from the first to the last stop that touched the end wall:
         measured by the probe (the gap change) and by the caller's odometry (along()). Lap 1 (Dec 12):
@@ -257,6 +265,8 @@ class CornerCal:
         return dict(probe_mm=round(probe, 1), odo_mm=round(odo, 1), corr_mm=round(probe - odo, 1),
                     lat_mm=round(lat, 1), n=len(hit))
 
-    def run(self, side):
-        """Calibrate on the wall ahead (side 'F') or behind (side 'R'). Returns the result dict."""
+    def run(self, side, probe=None):
+        """Calibrate on the wall ahead (side 'F') or behind (side 'R'). Returns the result dict.
+        probe: the firmware probe letter for the rear wall, 'R' (L3, default) or 'B' (R3, Dec 13 firmware)."""
+        self.letter = probe or side
         return self.run_side(side)

@@ -122,7 +122,7 @@ enum Event : char { EV_A = 'A', EV_B = 'B', EV_NEXT = 'N', EV_PREV = 'P', EV_ZER
 
 // One wall probe request (NEW, stage 8), from a Q line.
 struct ProbeReq {
-    char side;                // 'L' = leg L2 to the left, 'F' = leg L1 forward, 'R' = leg L3 backward
+    char side;                // 'L' = leg L2 to the left, 'F' = leg L1 forward, 'R' = leg L3 backward, 'B' = R3 backward
     float thresh_ma;          // contact = current this much above the free-air value; 0 = never
     float max_mm;             // how far the toe moves out at most
     float lift_mm;            // how high the toe lifts first
@@ -472,6 +472,7 @@ struct Probe {
         if (r.side == 'L') { leg = 4; dir[0] = 0; dir[1] = 1; }
         else if (r.side == 'F') { leg = 3; dir[0] = 1; dir[1] = 0; }
         else if (r.side == 'R') { leg = 5; dir[0] = -1; dir[1] = 0; }   // NEW (Dec 12): L3 backward
+        else if (r.side == 'B') { leg = 2; dir[0] = -1; dir[1] = 0; }   // NEW (Dec 13): R3 backward (mirror of R)
         else if (r.side == 'A') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = PROBE_DX; }
         else if (r.side == 'P') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = -PROBE_DX; }
         else if (r.side == 'S') { leg = 4; dir[0] = -1; dir[1] = 0; dx0 = PROBE_SWEEP_X0; }
@@ -608,7 +609,7 @@ struct Probe {
             }
             // two speeds (X8): fast while the wall cannot be near yet, slow where contact is expected.
             // Contact is checked at both speeds; a hit while fast just pushes ~0.4 mm more.
-            float v = ext < req.slow_from ? req.v_fast : (req.side == 'R' ? PROBE_V_OUT_R : PROBE_V_OUT);
+            float v = ext < req.slow_from ? req.v_fast : ((req.side == 'R' || req.side == 'B') ? PROBE_V_OUT_R : PROBE_V_OUT);
             float next = ext + v * (float)DT;
             if (next > req.max_mm) {
                 contact = false;
@@ -875,7 +876,7 @@ void control_task(void*) {
                 } else if (!ina_ok && preq.thresh_ma > 0) {
                     log_msg("probe refused: no INA260, cannot feel contact");
                 } else if (!probe.start(preq)) {
-                    log_msg("probe refused: side must be L, F, A, P, S or R");
+                    log_msg("probe refused: side must be L, F, A, P, S, R, G or B");
                 } else {
                     log_msg("probe %c: start, thresh %.0f mA, max %.0f mm, lift %.0f mm", preq.side,
                             (double)probe.req.thresh_ma, (double)probe.req.max_mm, (double)probe.req.lift_mm);
@@ -1075,7 +1076,7 @@ bool handle_line(char* line, CommState* cs) {
         char* end;
         uint32_t id = strtoul(fields[1], &end, 10);
         if (*end != '\0') return false;
-        if (strlen(fields[2]) != 1 || !strchr("LFAPSRG", fields[2][0])) return false;
+        if (strlen(fields[2]) != 1 || !strchr("LFAPSRGB", fields[2][0])) return false;
         float v[6] = {0, 0, 0, PROBE_V_OUT, 0, 50};   // reach defaults to 50 mm
         for (int k = 0; k < n - 3; k++) {
             v[k] = strtof(fields[3 + k], &end);

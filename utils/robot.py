@@ -53,8 +53,8 @@ TURN_COMP_MIN = 45.0              # only turns at least this big are compensated
 # slip), 1-4x what was asked (X8 runs 2-4) -> small commands, and x8 only moves right when too close.
 # x3_odo 2026-11-28, rubber toes, 5 x strafe(30): LEFT 0.584/0.606/0.607, RIGHT 0.848/0.907/0.741
 # (right measured with 15 mm commands; short right moves were nonlinear before, recheck if it overshoots)
-STRAFE_SCALE_L = 0.60     # was 0.4
-STRAFE_SCALE_R = 0.83     # was 2.0
+STRAFE_SCALE_L = 0.77     # was 0.60 (Dec 13: lap 1 keep_gap strafes moved ~1.3x the estimate; back end 0.72-0.81)
+STRAFE_SCALE_R = 0.92     # was 0.83 (Dec 13: back end estimate 0.86-0.97 on lap 1)
 PROBE_OFFSET = 20.0        # X5: ext = PROBE_SLOPE * gap + PROBE_OFFSET (mm), recalibrate in X5c
 PROBE_SLOPE = 0.89
 PROBE_REPLY_S = 30.0      # wait this long for a probe's result line (high probes take ~15 s)

@@ -71,6 +71,7 @@ SIG_GYRO = 0.3          # deg per segment + 1 % of the turn
 SIG_CAL_MIN = 0.02      # floor on a corner calibration's sigma
 SIG_CAL_ONE = 0.08      # a calibration with a single move
 SIG_WEAK = 0.5
+SIG_ODO_K = 1.3        # Dec 13: odometry sigmas x this (lap 1 NEES 2.3 / 0.46 at 1.0; one factor for both)
 MAX_LIFT_CONTACT = 55   # side contacts from higher (wall-height) probes creep: not used
 
 
@@ -468,7 +469,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             sx, sy = math.hypot(sx, SIG_TURN_SHIFT), math.hypot(sy, SIG_TURN_SHIFT)
         strafe = sg['strafe']
 
-        kk = float(ENV.get('SIGK', '1'))
+        kk = float(ENV.get('SIGK', str(SIG_ODO_K)))
         sx, sy = sx * kk, sy * kk
         def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw, UB=UB, stL=stL, stR=stR, use_str=use_str):
             pa, psa, pb, psb = v[0:2], v[2], v[3:5], v[5]
@@ -522,7 +523,10 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             G.add([S[w]], lambda v, s=sm['A'] + sm['B'] * th: v[0] - s, sm.get('sigma') or 0.06, 'slope')
             n_slope += 1
     if abl['cal'] and not abl['fixed']:
+        oblique = {e['wall'] - 1 for e in evs if e.get('ev') == 'cal_oblique' and 'wall' in e}
         for e in evs:
+            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('wall') in oblique:
+                continue                          # front calibration on an end wall far off square (Dec 13)
             if e.get('ev') == 'cal_result' and e.get('ok') and e.get('s_fwd') is not None:
                 w = wmap(e['wall'])
                 if w not in S:

@@ -32,8 +32,16 @@ from utils.esp_link import add_link_args, open_link
 from utils.robot import Robot
 from utils.runlog import RunLog, module_constants
 
+R3_CHECK_S = 12.0    # s: wait for the R3 test probe's answer (old firmware never answers)
 BOOK_MAX = 300.0     # mm: never move the pose more than this for one calibration block (lap 1 max ~320)
 BOOK_C_RANGE = (35.0, 150.0)   # deg: corner turns where the oblique-wall term is applied (cot), else 0
+OBLIQUE_S_MIN = 70.0     # deg: front calibration at a corner flatter than this -> its s is not used (lap 1
+                         # I->J 60 deg: lateral drift x cot(c) made s 0.99 +- 0.16 vs rear 1.21 +- 0.05)
+SQUARE_RANGE = (35.0, 150.0)   # deg: corners where the body squares to the old wall for the rear calibration
+REAR_TOE_SPAN = 260.4    # mm: L3 to R3 toe, across the body (y = +-130.2)
+REAR_AP_OK = 1.5         # deg: rear A/P residual accepted as square
+REAR_AP_ITERS = 3
+REAR_AP_MAX = 10.0       # deg: a larger rear A/P angle after the IMU square is not believed
 
 
 class ExpFollower(x9_loop.LoopFollower):
@@ -45,6 +53,7 @@ class ExpFollower(x9_loop.LoopFollower):
         self._cal_along = 0.0               # signed forward mm of the calibration walks (dead reckoning)
         self._cal_lat = 0.0                 # signed sideways mm (+ = left) of every strafe (dead reckoning)
         self._pending_f = None              # front block's sideways move + heading, finished once c is known
+        self._r3 = None                     # R3 rear probe in the firmware? (asked at the first rear calibration)
         self.cal = CornerCal(bot, self._cal_walk, run, n=a.cal_n, step=a.cal_step,
                              between=self.cal_keep_wall, along=lambda: self._cal_along,
                              lat=lambda: self._cal_lat) if cal else None
@@ -97,7 +106,7 @@ class ExpFollower(x9_loop.LoopFollower):
         h = self._heading()
         corr = self._shift(want, h)
         if res['side'] == 'F':                         # the front wall's angle is known after the turn
-            self._pending_f = (b['lat_mm'], h)
+            self._pending_f = (b['lat_mm'], h, res)
         self.log(ev='cal_booked', side=res['side'], probe=b['probe_mm'], odo_mm=b['odo_mm'], lat=b['lat_mm'],
                  corr=round(corr, 1), clipped=int(corr != want))
 
@@ -117,19 +126,23 @@ class ExpFollower(x9_loop.LoopFollower):
         if self.corners:
             self.rlog.ev('corner', **self.corners[-1])
             if self._pending_f is not None:            # front block on an oblique wall: -l * cot|c|
-                lat, h = self._pending_f
+                lat, h, fres = self._pending_f
                 self._pending_f = None
-                extra = -lat * self._cot(self.corners[-1]['corner_deg'])
+                c_ = self.corners[-1]['corner_deg']
+                extra = -lat * self._cot(c_)
                 if abs(extra) > 0.5:
                     self.log(ev='cal_booked_oblique', side='F', lat=lat, corr=round(self._shift(extra, h), 1))
+                if fres.get('ok') and abs(c_) < OBLIQUE_S_MIN:
+                    fres['ok'], fres['why'] = False, 'oblique'
+                    self.rlog.ev('cal_oblique', side='F', corner=c_, s_fwd=fres.get('s_fwd'))
+                    print(f'  front calibration s not used: end wall {abs(c_):.0f} deg off square')
         if not ok:
             return ok
         if self.closed:
             self.rlog.ev('loop_closed', corners=len(self.corners), kind=self.kind)
         elif kind == 'concave' and self.cal is not None and not shallow:
             print(f'  corner calibration, rear leg: wall {self.widx}')
-            res = self.cal.run('R')
-            self.book_cal(res, self.corners[-1]['corner_deg'] if self.corners else None)
+            res = self.rear_block(self.corners[-1]['corner_deg'] if self.corners else -90.0)
             self.scales.setdefault(self.widx, {})['start'] = res
             g = self.reacquire()                # the calibration moved along the wall: find it again
             if g is None:
@@ -137,6 +150,81 @@ class ExpFollower(x9_loop.LoopFollower):
                 return False
             self.keep_gap(g)
         return ok
+
+    # ---------- Dec 13: square to the old wall with L3 + R3, calibrate with R3, turn back ----------
+    def r3_ok(self):
+        """Does the firmware have the R3 backward probe ('B', Dec 13)? Asked once with a short probe; an
+        older firmware drops the line without an answer."""
+        if self._r3 is None:
+            if getattr(self.a, 'rear_probe', 'auto') == 'R':
+                self._r3 = False
+            else:
+                import utils.robot as rm
+                old = rm.PROBE_REPLY_S
+                rm.PROBE_REPLY_S = R3_CHECK_S
+                try:
+                    line = self.bot._probe_once('B', corner_cal.REAR_THRESH, 15, corner_cal.CAL_LIFT, 20, 0, None)
+                except Exception:
+                    line = None
+                finally:
+                    rm.PROBE_REPLY_S = old
+                self._r3 = line is not None
+                self.rlog.ev('r3_probe', available=int(self._r3))
+                print(f'  R3 rear probe: {"yes" if self._r3 else "no (old firmware): L3 only, no squaring"}')
+        return self._r3
+
+    def rear_ap(self):
+        """Square the body to the wall behind with L3 ('R') and R3 ('B'). Returns the residual (deg) or
+        None if a rear toe missed. Left toe nearer the wall = body turned CCW: turn by -angle.
+        At corners under ~60 deg the squared body points L3 at the corner, where it can touch the NEW wall
+        (sim, Dec 13): then the reading does not follow the turn. So a correction is kept only if the next
+        A/P agrees (|angle| at least halved); otherwise it is turned back and the IMU square is used."""
+        def read():
+            gl = self.cal.stop_probe('R')
+            gr = self.cal.stop_probe('B')
+            ang = math.degrees(math.atan2(gr - gl, REAR_TOE_SPAN)) if gl is not None and gr is not None else None
+            self.log(ev='rear_ap', gap_l3=None if gl is None else round(gl, 1),
+                     gap_r3=None if gr is None else round(gr, 1), angle=None if ang is None else round(ang, 1))
+            return ang
+        ang = read()
+        for i in range(REAR_AP_ITERS):
+            if ang is None or abs(ang) <= REAR_AP_OK:
+                return ang
+            if abs(ang) > REAR_AP_MAX:
+                self.log(ev='rear_ap_untrusted', angle=round(ang, 1), why='too_big')
+                return None
+            t = self.bot.turn(-ang)
+            new = read()
+            if new is None or abs(new) > abs(ang) / 2:
+                self.bot.turn(-t)                # the reading did not follow the turn: undo it
+                self.log(ev='rear_ap_untrusted', angle=round(ang, 1), after=None if new is None else round(new, 1))
+                return None
+            ang = new
+        return ang
+
+    def rear_block(self, c):
+        """Rear calibration after a concave corner c (deg, < 0). With R3: turn the rest of the way to
+        square with the old wall (90 - |c|), rear A/P (L3 + R3), calibrate with R3, turn back parallel to
+        the new wall, A/P with L2 (need_align). Without R3 (old firmware) or at odd angles: L3 as before."""
+        if not (self.r3_ok() and SQUARE_RANGE[0] <= abs(c) <= SQUARE_RANGE[1]):
+            res = self.cal.run('R')
+            self.book_cal(res, c)
+            return res
+        yaw_wall = self.wall_yaw
+        delta = -90.0 - c                        # CCW +: c = -60 -> turn -30 more
+        if abs(delta) > 2.0:
+            self.bot.turn(delta)
+        ang = self.rear_ap()
+        self.wall_yaw = self.bot.yaw()           # square to the old wall: the calibration walks hold this
+        self.log(ev='rear_square', corner=c, turned=round(delta, 1), residual=ang)
+        res = self.cal.run('R', probe='B')       # R3: the open side, always on the old wall
+        self.book_cal(res, -90.0)
+        back = x9_loop.x9_close.wrap(yaw_wall - self.bot.yaw())
+        if abs(back) > 2.0:
+            self.bot.turn(back)
+        self.wall_yaw = yaw_wall
+        self.need_align = True                   # side A/P with L2 before walking on
+        return res
 
     def reacquire(self, tries=None):
         """Find the wall on the left again after calibration moves: side probe, strafe in (--seek)
@@ -206,6 +294,8 @@ def parse(desc, cal):
     if cal:
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
         ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')
+        ap.add_argument('--rear-probe', choices=['auto', 'R'], default='auto',
+                        help='auto: square with L3 + R3 and calibrate with R3 if the firmware has it; R: L3 only')
         ap.add_argument('--approach-tries', type=int, default=corner_cal.APPROACH_TRIES,
                         help='approach moves toward the end wall at most, then skip that calibration')
         ap.add_argument('--approach-min-gain', type=float, default=corner_cal.APPROACH_MIN_GAIN,

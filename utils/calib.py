@@ -59,11 +59,13 @@ def apply_slope_model():
 
 
 def probe_gain():
-    """dict(front=dict(a, b), rear=dict(a, b), source)."""
+    """dict(front=dict(a, b), rear=dict(a, b), rear_r3=dict(a, b), source). rear_r3 (R3's backward probe,
+    Dec 13) is the L3 rear line until exp2_corner_cal.py rear --rear-probe B --ruler fits its own."""
     g = load('probe_gain.json') or {}
     out = dict(front=dict(FRONT_DEFAULT), rear=dict(FRONT_DEFAULT), source='defaults (x8_follow front line)')
     for k in ('front', 'rear'):
         if g.get(k):
             out[k] = dict(a=g[k]['a'], b=g[k]['b'])
             out['source'] = 'calib/probe_gain.json'
+    out['rear_r3'] = dict(a=g['rear_r3']['a'], b=g['rear_r3']['b']) if g.get('rear_r3') else dict(out['rear'])
     return out
