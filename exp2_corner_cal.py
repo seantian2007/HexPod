@@ -141,6 +141,7 @@ def main():
     between = (lambda: keep_side(bot, run, 'between')[1]) if a.mode == 'corner' else None
     cal = CornerCal(bot, lambda d: bot.walk(d, heading=heading[0]), run, n=a.n, step=a.step, ruler=ruler,
                     between=between)
+    cal.match = 0       # exp2 keeps the approach + round trips (probe-line ruler test)
     rows, stops = [], []
     try:
         bot.ready()

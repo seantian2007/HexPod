@@ -545,9 +545,16 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             n_slope += 1
     if not abl['fixed'] and flag('INCAL'):
         inc = {}
+        obl = {e['wall'] - 1 for e in evs if e.get('ev') == 'cal_oblique' and 'wall' in e}
         for e in evs:
-            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('pair_cont'):
-                inc.setdefault(wmap(e['wall']), []).extend(p['s'] for p in e['pair_cont'])
+            # Dec 13: only moves made with the wall walk's own call count (s depends on the call): the front
+            # calibration's matched steps ('match'); lap 3's 25 mm pairs only with BE_INCAL_PAIRS=1
+            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('wall') not in obl:
+                vals = [p['s'] for p in e.get('match') or []]
+                if not vals and ENV.get('INCAL_PAIRS') == '1':
+                    vals = [p['s'] for p in e.get('pair_cont') or []]
+                if vals:
+                    inc.setdefault(wmap(e['wall']), []).extend(vals)
             if e.get('ev') == 'step' and e.get('step_ev') == 'edge_cal_result' and e.get('s'):
                 inc.setdefault(wmap(e['wall']), []).extend(e['s'])
         SBAR = G.var(1, 1e-6)[0]

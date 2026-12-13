@@ -60,6 +60,8 @@ class ExpFollower(x9_loop.LoopFollower):
                              lat=lambda: self._cal_lat) if cal else None
         if self.cal is not None:
             self.cal.pairs = getattr(a, 'cal_pairs', corner_cal.PAIR_N)
+            self.cal.match = getattr(a, 'cal_match', corner_cal.MATCH_N)
+            self.cal.match_step = a.step             # the same walk call as along the wall
         self.scales = {}                    # wall index -> {'start': rear result, 'end': front result}
 
     def log(self, **kw):
@@ -307,6 +309,9 @@ def parse(desc, cal):
                         help='mm: an approach move that shrinks the gap less than this counts as stalled')
         ap.add_argument('--approach-stall-n', type=int, default=corner_cal.APPROACH_STALL_N,
                         help='skip the calibration after this many stalled approach moves in a row')
+        ap.add_argument('--cal-match', type=int, default=corner_cal.MATCH_N,
+                        help='front calibration: this many matched steps (back off to ~72 mm, one --step walk in), '
+                             '0 = the old approach + --cal-n round trips')
         ap.add_argument('--cal-pairs', type=int, default=corner_cal.PAIR_N,
                         help='front calibrations end with this many equal-move pairs (rev / cont), 0 = none')
         ap.add_argument('--edge-cal', type=int, default=x8.EDGE_CAL_N,

@@ -23,7 +23,8 @@ import statistics
 
 from utils.calib import probe_gain
 
-CAL_N = 4            # round trips (away + back) per calibration: sigma_s ~ 7.7 % / sqrt(2n) .. / sqrt(n)
+CAL_N = 2            # round trips (away + back) per REAR calibration (the front uses MATCH_N matched steps).
+                     # 4 -> 2 on Dec 13: calibration was 30 % of lap 3
 CAL_STEP = 50.0      # mm (real, slope-scale estimate) per move away from the wall. 40 -> 50 (exp2 run 151816:
                      # s depends on the length of one walk call; 28-40 mm walks gave 0.6-0.95, the 50 mm walks of
                      # exp1 1.14-1.25) = the wall follower's --step, so s is measured for the walks it corrects.
@@ -50,7 +51,16 @@ OUTLIER = 0.30       # an estimate further than this from the median is dropped
 # right after a backward move), so s_fwd ~0.95 while the walls need ~1.25-1.45. To split a loss on the first move
 # after a reversal from the scale itself, the front calibration ends with PAIR_N pairs of two EQUAL forward moves:
 # from ~PAIR_FAR mm, PAIR_STEP forward (after the backward move = 'rev'), PAIR_STEP again ('cont'). Logged apart.
-PAIR_N = 2
+PAIR_N = 0           # 25 mm pairs (lap 3): off by default since the matched steps below
+# Dec 13 lap 3: the walk scale depends on the walk CALL (25 mm moves s ~0.8, normal --step walks ~1.25), so a
+# calibration move must be the same call as along the wall. Front: back off (closed loop on the probe) to
+# MATCH_FAR, then ONE --step walk toward the wall, probe = one s. MATCH_N times; no approach / round trips.
+MATCH_N = 3
+MATCH_FAR = 68.0          # mm gap to aim for before a matched step (front probe sees <= ~77)
+MATCH_FAR_OK = (60.0, 78.0)
+MATCH_BACK_RATIO = 1.7    # first guess, commanded / achieved backward mm (backward s ~0.6)
+MATCH_BACK_MAX = 120.0
+MATCH_BACK_TRIES = 3
 PAIR_FAR = 70.0      # mm gap to start a pair from (front probe sees <= ~77)
 PAIR_STEP = 25.0     # mm (real, estimate) per pair move: 70 -> 45 -> 20
 
@@ -103,6 +113,8 @@ class CornerCal:
         self.between = between
         self.n, self.step, self.near = n, step, near
         self.pairs = PAIR_N
+        self.match = MATCH_N
+        self.match_step = step       # the caller sets its --step (the wall walk); CAL_STEP until then
         self.ruler = ruler
         self.along, self.lat = along, lat
         self.gains = probe_gain()
@@ -169,6 +181,9 @@ class CornerCal:
             if not r['contact']:
                 print(f'    cal {side}: no wall within reach, no calibration here')
                 return self.result(side, ok=False, why='no_wall')
+            if side == 'F' and self.match > 0:
+                self.match_block(side, sg, r)
+                return self.result(side, ok=True)
             tries = stalls = 0
             while r['gap'] > self.near + APPROACH_TOL:
                 if tries >= APPROACH_TRIES:
@@ -217,6 +232,42 @@ class CornerCal:
             if self.log is not None:
                 self.log.ctx.pop('cal', None)
 
+    def match_block(self, side, sg, r):
+        """MATCH_N x: back off (probe after each move) to a gap in MATCH_FAR_OK, then one match_step walk
+        toward the wall (the wall-following call) and probe: that move is one s ('step')."""
+        ratio = getattr(self, 'back_ratio', MATCH_BACK_RATIO)   # learned, kept across corners
+        for k in range(self.match):
+            for t in range(MATCH_BACK_TRIES):
+                if MATCH_FAR_OK[0] <= r['gap'] <= MATCH_FAR_OK[1]:
+                    break
+                want = MATCH_FAR - r['gap']
+                g0 = r['gap']
+                if want > 0:
+                    req = min(MATCH_BACK_MAX, want * ratio * 0.9)   # 0.9: rather short than out of reach
+                    self.move(-sg * req)
+                else:
+                    req = -min(30.0, -want)
+                    self.move(sg * min(30.0, -want))
+                r = self.stop(side, f'm{k + 1}_back')
+                if not r['contact']:                 # backed out of reach: come in again (no estimate)
+                    self.move(sg * 30.0)
+                    r = self.stop(side, f'm{k + 1}_in')
+                    r['resume'] = 1
+                    if not r['contact']:
+                        return
+                    ratio = min(3.0, ratio * 0.8)
+                elif req > 0 and r['gap'] - g0 > 5:
+                    ratio = min(3.0, max(0.8, req / (r['gap'] - g0)))
+                self.back_ratio = ratio
+            if not MATCH_FAR_OK[0] <= r['gap'] <= MATCH_FAR_OK[1]:
+                self._ev('cal_match_lost', side=side, round=k + 1, gap=r['gap'])
+                print(f'    cal {side}: could not back off to {MATCH_FAR:.0f} mm (gap {r["gap"]:.1f}), stop here')
+                return
+            self.move(sg * self.match_step)
+            r = self.stop(side, f'm{k + 1}_step')
+            if not r['contact']:
+                return
+
     def pair_block(self, side, sg):
         """PAIR_N x: back off to ~PAIR_FAR, then two equal forward moves (rev, cont), probing after each."""
         r = self.stops[-1]
@@ -236,7 +287,7 @@ class CornerCal:
     def result(self, side, ok, why=None):
         sg = 1.0 if side == 'F' else -1.0
         fwd, back, pairs = [], [], []
-        pair_s = {'rev': [], 'cont': []}
+        pair_s = {'rev': [], 'cont': [], 'step': []}
         for a, b in zip(self.stops, self.stops[1:]):
             if not (a['contact'] and b['contact']) or b.get('resume'):
                 continue
@@ -244,7 +295,7 @@ class CornerCal:
             if abs(ux) < MIN_U:
                 continue
             s = -sg * (b['gap'] - a['gap']) / ux
-            kind = b['label'].split('_')[-1] if b['label'].startswith('pair') else None
+            kind = b['label'].split('_')[-1] if (b['label'].startswith('pair') or b['label'][:1] == 'm') else None
             pairs.append(dict(ux=round(ux, 1), uy=round(uy, 1), dgap=round(b['gap'] - a['gap'], 1), s=round(s, 4),
                               **({'kind': kind} if kind else {})))
             if kind in pair_s and ux > 0:
@@ -254,15 +305,16 @@ class CornerCal:
         F, B = summarize(fwd), summarize(back)
         last = next((x['gap'] for x in reversed(self.stops) if x['contact']), None)
         book = self.book(side)
-        res = dict(side=side, ok=ok and F['n'] > 0, why=why, book=book, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
+        res = dict(side=side, ok=ok and (F['n'] > 0 or bool(pair_s['step'])), why=why, book=book, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
                    n_fwd=F['n'], dropped_fwd=F['dropped'], s_back=B['s'], sd_back=B['sd'], n_back=B['n'],
-                   pairs=pairs, pair_rev=pair_s['rev'], pair_cont=pair_s['cont'], last_gap=last, n_stops=len(self.stops), gains=self.gains[
+                   pairs=pairs, pair_rev=pair_s['rev'], pair_cont=pair_s['cont'], match=pair_s['step'], last_gap=last, n_stops=len(self.stops), gains=self.gains[
                        'front' if side == 'F' else 'rear'])
         if res['ok']:
             sd = f", sd {F['sd']:.3f} -> +-{F['sem']:.3f}" if F['sd'] is not None else ''
-            print(f"    ==> {side} calibration: forward s = {F['s']:.3f} ({F['n']} moves{sd})"
+            fw = f"forward s = {F['s']:.3f} ({F['n']} moves{sd})" if F['s'] is not None else 'no round trips'
+            print(f"    ==> {side} calibration: {fw}"
                   + (f", backward s = {B['s']:.3f} ({B['n']})" if B['s'] is not None else ''))
-            for kind in ('rev', 'cont'):
+            for kind in ('rev', 'cont', 'step'):
                 if pair_s[kind]:
                     print(f"        pair {kind:4s}: s " + ' '.join(f"{p['s']:.3f}" for p in pair_s[kind]))
         self._ev('cal_result', **{k: v for k, v in res.items()})

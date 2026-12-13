@@ -86,8 +86,12 @@ SWEEP_REACH_PAST = 25.0 # sweep: L2 goes this far PAST the old wall line (last g
 SWEEP_GAP_MIN = 30.0    # mm: closer to the wall than this -> strafe out before sweeping. Dec 13 exp5: the robot
                         # drifted to a 3-15 mm gap and the upper leg hit the wall while L2 swung out to the left
 EDGE_CAL_N = 2          # Dec 13: at a wall end, this many sweep calibrations of the wall's walk scale:
-EDGE_BEHIND = 45.0      # back up to ~this far BEFORE the end, walk two --step walks forward, sweep after each:
-EDGE_WIN = (-15.0, 100.0)  # the second walk (forward after forward, as along a wall) = one estimate of s
+EDGE_P1 = (-12.0, 18.0)  # sweep past accepted as the start of a measured step (a --step walk then ends <= ~85)
+EDGE_P1_AIM = 3.0       # aim for this past when backing up
+EDGE_BACK_RATIO = 1.7   # first guess, commanded / achieved backward mm (lap 3: backward s ~0.6 vs forward ~1.1)
+EDGE_BACK_MAX = 160.0   # mm commanded per back-up move
+EDGE_BACK_TRIES = 4
+EDGE_WIN = (-15.0, 100.0)  # sweep past window in which the step's end (p2) is believed
 SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back as the last side hit allows
 # --ctrl ekf (2026-11-29, x9prep: replay on the 8 X8 runs + Monte Carlo, /mnt stage8/x9prep)
 EKF_R = 2.8                 # side-probe gap noise, mm (X5)
@@ -483,33 +487,47 @@ class Follower:
 
     def edge_cal(self, past):
         """Dec 13: walk scale of the wall just ended, with its END as the ruler (sweep, ~2 mm repeatable).
-        Back up to ~EDGE_BEHIND mm before the end, walk --step forward (a start, not measured as a step),
-        sweep (p1), walk --step forward again (forward after forward, as along the wall), sweep (p2):
-        s = (p2 - p1) / forward odometry. EDGE_CAL_N rounds. Returns the last measured past."""
+        Each round: back up (closed loop on the sweep) until the end is just ahead of L2's sweep start
+        (p1 in EDGE_P1), then ONE --step walk forward (the same call as along the wall), sweep (p2):
+        s = (p2 - p1) / forward odometry. Lap 3: a one-shot back-off of past + 45 mm (forward scale) fell
+        short (backward s ~0.6), so the 2nd forward walk ran out of the window. EDGE_CAL_N rounds.
+        Returns the last measured past."""
         est = []
+        ratio = EDGE_BACK_RATIO                 # commanded / achieved backward mm (learned on the way)
         for k in range(self.edge_cal_n):
-            self.dist -= abs(self.walk(-(past + EDGE_BEHIND)))
-            self.dist += self.walk(self.a.step)
-            sw = self._sweep()
-            if sw['state'] != 'end' or not (EDGE_WIN[0] <= sw['past'] <= EDGE_WIN[1]):
-                self.log(ev='edge_cal_lost', round=k + 1, state=sw['state'])
-                if sw['state'] == 'end':
-                    past = max(sw['past'], -SWEEP_X0)
-                    continue
-                # the end is still ahead ('wall'): one more walk forward finds it again
-                self.dist += self.walk(self.a.step)
+            p1 = None
+            for t in range(EDGE_BACK_TRIES):
+                if EDGE_P1[0] <= past <= EDGE_P1[1]:
+                    p1 = past
+                    break
+                want = past - EDGE_P1_AIM       # + = back up
+                if want > 0:
+                    req = min(EDGE_BACK_MAX, want * ratio)
+                    self.dist -= abs(self.walk(-req))
+                else:                           # backed too far (end ahead of the window): forward a bit
+                    req = -min(40.0, -want)
+                    self.dist += self.walk(-req)
                 sw = self._sweep()
                 if sw['state'] == 'end':
+                    got = past - sw['past']
+                    if req > 0 and got > 5:
+                        ratio = min(3.0, max(0.8, req / got))
                     past = max(sw['past'], -SWEEP_X0)
-                    continue
-                past = SWEEP_NONE_PAST if sw['state'] == 'none' else 0.0
+                elif sw['state'] == 'wall':     # the end is more than ~20 mm ahead: walk on to it
+                    past = -SWEEP_X0 - 15.0
+                else:                           # nothing: we are far past the end (should not happen)
+                    past = SWEEP_NONE_PAST
+            if p1 is None and EDGE_P1[0] <= past <= EDGE_P1[1]:
+                p1 = past
+            if p1 is None:
+                self.log(ev='edge_cal_lost', round=k + 1, past=round(past, 1), why='back')
                 break
-            p1, o1 = sw['past'], self._odo()
+            o1 = self._odo()
             self.dist += self.walk(self.a.step)
             o2 = self._odo()
             sw = self._sweep()
             if sw['state'] != 'end':
-                self.log(ev='edge_cal_lost', round=k + 1, state=sw['state'])
+                self.log(ev='edge_cal_lost', round=k + 1, state=sw['state'], why='step')
                 past = SWEEP_NONE_PAST if sw['state'] == 'none' else p1
                 break
             past = max(sw['past'], -SWEEP_X0)
@@ -518,7 +536,9 @@ class Follower:
                 s = (sw['past'] - p1) / ux
                 est.append(round(s, 4))
                 self.log(ev='edge_cal', round=k + 1, p1=round(p1, 1), p2=round(sw['past'], 1),
-                         ux=round(ux, 1), uy=round(uy, 1), s=round(s, 4))
+                         ux=round(ux, 1), uy=round(uy, 1), s=round(s, 4), ratio=round(ratio, 2))
+            else:
+                self.log(ev='edge_cal_lost', round=k + 1, p2=round(sw['past'], 1), ux=round(ux, 1), why='window')
         if est:
             self.log(ev='edge_cal_result', s=est, n=len(est))
             print('  ==> edge calibration (wall end as a ruler): s = ' + ' '.join(f'{v:.3f}' for v in est))
