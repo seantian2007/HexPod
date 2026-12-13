@@ -31,6 +31,9 @@ CAL_STEP = 50.0      # mm (real, slope-scale estimate) per move away from the wa
 CAL_NEAR = 12.0      # mm: gap at the near stop (toe to wall)
 CAL_LIFT = 30.0      # mm: probe lift (as x8_follow's front probe)
 APPROACH_MAX = 40.0  # mm: never move further than this toward the wall without probing
+APPROACH_TRIES = 4    # approach moves at most, then skip this calibration (Dec 12: stuck 90 tries)
+APPROACH_MIN_GAIN = 5.0   # mm: an approach move that shrinks the gap less than this = stuck -> skip
+APPROACH_STALL_N = 1      # that many such moves in a row before skipping
 APPROACH_TOL = 8.0   # mm: near enough
 REAR_SEARCH = 120.0  # mm: rear wall not felt at first -> back up at most this far (in APPROACH_MAX pieces)
 MIN_U = 15.0         # mm: moves shorter than this give no estimate (too noisy)
@@ -157,11 +160,21 @@ class CornerCal:
             if not r['contact']:
                 print(f'    cal {side}: no wall within reach, no calibration here')
                 return self.result(side, ok=False, why='no_wall')
+            tries = stalls = 0
             while r['gap'] > self.near + APPROACH_TOL:
+                if tries >= APPROACH_TRIES:
+                    return self.skip(side, 'approach_tries', tries, r['gap'])
+                g0 = r['gap']
                 self.move(sg * min(APPROACH_MAX, r['gap'] - self.near))
                 r = self.stop(side, 'approach')
+                tries += 1
                 if not r['contact']:
                     return self.result(side, ok=False, why='lost_on_approach')
+                stalls = stalls + 1 if g0 - r['gap'] < APPROACH_MIN_GAIN else 0
+                if r['gap'] > self.near + APPROACH_TOL and stalls >= APPROACH_STALL_N:
+                    # Dec 12 run 200126: after G->H the rear gap stalled at 41-45 mm for 90 tries (the body
+                    # did not get closer: a leg against the wall / the backward steps slipping)
+                    return self.skip(side, 'approach_stuck', tries, r['gap'], g0 - r['gap'])
             for i in range(self.n):
                 self.move(-sg * self.step)        # away from the wall
                 far = self.stop(side, f'far{i + 1}')
@@ -218,6 +231,14 @@ class CornerCal:
                   + (f", backward s = {B['s']:.3f} ({B['n']})" if B['s'] is not None else ''))
         self._ev('cal_result', **{k: v for k, v in res.items()})
         return res
+
+    def skip(self, side, why, tries, gap, gain=None):
+        """Give up on this calibration (the lap carries on without it)."""
+        g = f', last step {gain:+.1f} mm' if gain is not None else ''
+        print(f'    cal {side} skipped: {why} after {tries} approach tries, gap {gap:.1f} mm{g}')
+        self._ev('cal_skipped', side=side, why=why, tries=tries, gap=round(gap, 1),
+                 gain=round(gain, 1) if gain is not None else None)
+        return self.result(side, ok=False, why=why)
 
     def book(self, side):
         """Net forward move of this block from the first to the last stop that touched the end wall:

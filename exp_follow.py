@@ -26,6 +26,7 @@ import traceback
 import x8_follow as x8
 import x9_loop
 from utils import calib
+from utils import corner_cal
 from utils.corner_cal import CAL_N, CAL_STEP, CornerCal, merge
 from utils.esp_link import add_link_args, open_link
 from utils.robot import Robot
@@ -205,12 +206,22 @@ def parse(desc, cal):
     if cal:
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
         ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')
+        ap.add_argument('--approach-tries', type=int, default=corner_cal.APPROACH_TRIES,
+                        help='approach moves toward the end wall at most, then skip that calibration')
+        ap.add_argument('--approach-min-gain', type=float, default=corner_cal.APPROACH_MIN_GAIN,
+                        help='mm: an approach move that shrinks the gap less than this counts as stalled')
+        ap.add_argument('--approach-stall-n', type=int, default=corner_cal.APPROACH_STALL_N,
+                        help='skip the calibration after this many stalled approach moves in a row')
         ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
     add_link_args(ap)
     a = ap.parse_args()
     a.ctrl = 'ekf'
     if not cal:
         a.cal_n, a.cal_step, a.no_backend = 0, 0.0, True
+    else:
+        corner_cal.APPROACH_TRIES = a.approach_tries
+        corner_cal.APPROACH_MIN_GAIN = a.approach_min_gain
+        corner_cal.APPROACH_STALL_N = a.approach_stall_n
     return a
 
 
