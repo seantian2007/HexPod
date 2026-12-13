@@ -391,6 +391,16 @@ const float PROBE_DX = 60.0f;          // mm, toe shift along x for sides A (+) 
 const float PROBE_SWEEP_X0 = 20.0f;    // NEW (X8): side S starts the sweep this far forward (mm)
 const float PROBE_SWEEP_MAX = 130.0f;  // NEW (X8): longest sweep (to x = -110)
 const float PROBE_REACH_MAX = 70.0f;   // NEW (X8): most y out for side S
+// Side G (NEW, Dec 13): L1 "forward, then left" (an L-shaped path) for shallow concave corners. The toe
+// goes the request's reach field (40..75 mm, 75 if not given) straight forward like side F, then turns
+// and goes to the left; contact is watched along the whole path and ext counts the path length
+// (fwd + left), at most PROBE_G_MAX. A 22 deg corner is touched on the left stroke ~35 mm before the
+// body centre reaches it, where a straight F probe never touches it. IK checked at lift 30 and 50:
+// fwd 75 reaches 64 mm left (tibia 15 deg there; 60 used -> tibia 22.8), fwd 45 reaches 100.
+// The left stroke cannot reach the wall being followed (toe y <= ~225, that wall is >= 260 at gap 0).
+const float PROBE_G_FWD = 75.0f;
+const float PROBE_G_FWD_MIN = 40.0f;
+const float PROBE_G_MAX = 135.0f;      // fwd + left: path length cap
 const float PROBE_V_REACH = 40.0f;     // NEW (X8): mm/s going out sideways before the sweep
 // Wall height (X7, NEW): side L may lift up to PROBE_LIFT_MAX. Above ~55 mm the toe cannot go
 // straight up any more (femur limit 75 deg), so while it is high it must stay at least
@@ -452,6 +462,7 @@ struct Probe {
     int base_n = 0, over = 0;
     float base = 0, peak = 0, ext_hit = 0;
     float reach = 0;           // NEW (X8, side S): toe y out now (mm)
+    float gfwd = 0;            // NEW (Dec 13, side G): forward part of the L path (mm)
     float hit[3] = {NAN, NAN, NAN};   // NEW (X8): toe (body frame) where contact started
     bool contact = false;
     const char* why = "";
@@ -464,9 +475,16 @@ struct Probe {
         else if (r.side == 'A') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = PROBE_DX; }
         else if (r.side == 'P') { leg = 4; dir[0] = 0; dir[1] = 1; dx0 = -PROBE_DX; }
         else if (r.side == 'S') { leg = 4; dir[0] = -1; dir[1] = 0; dx0 = PROBE_SWEEP_X0; }
+        else if (r.side == 'G') { leg = 3; dir[0] = 1; dir[1] = 0; }   // NEW (Dec 13): L1 forward, then left
         else return false;
         req = r;
-        req.max_mm = fminf(fmaxf(req.max_mm, 10.0f), r.side == 'S' ? PROBE_SWEEP_MAX : 95.0f);
+        gfwd = 0;
+        if (r.side == 'G') {
+            gfwd = req.reach > 0 ? fminf(fmaxf(req.reach, PROBE_G_FWD_MIN), PROBE_G_FWD) : PROBE_G_FWD;
+            req.lift_mm = fmaxf(req.lift_mm, 30.0f);   // IK checked for 30..50 only
+        }
+        req.max_mm = fminf(fmaxf(req.max_mm, 10.0f),
+                           r.side == 'S' ? PROBE_SWEEP_MAX : (r.side == 'G' ? PROBE_G_MAX : 95.0f));
         req.reach = r.side == 'S' ? fminf(fmaxf(req.reach, 0.0f), PROBE_REACH_MAX) : 0.0f;
         if (r.side == 'S') req.lift_mm = fmaxf(req.lift_mm, 30.0f);   // IK checked for 30..50 only
         req.v_fast = fminf(fmaxf(req.v_fast, PROBE_V_OUT), PROBE_V_FAST_MAX);
@@ -498,6 +516,10 @@ struct Probe {
         out[0] = F_DEFAULT[leg][0] + dx0 * (z_up / req.lift_mm) + dir[0] * e;
         out[1] = F_DEFAULT[leg][1] + dir[1] * e + reach;
         out[2] = F_DEFAULT[leg][2] + z_up;
+        if (gfwd > 0 && e > gfwd) {            // side G: past the bend, the rest of the path goes left
+            out[0] = F_DEFAULT[leg][0] + gfwd;
+            out[1] = F_DEFAULT[leg][1] + (e - gfwd);
+        }
     }
 
     // Contact test for one frame of a moving phase (OUT, or REACH for side S): the first
@@ -1053,7 +1075,7 @@ bool handle_line(char* line, CommState* cs) {
         char* end;
         uint32_t id = strtoul(fields[1], &end, 10);
         if (*end != '\0') return false;
-        if (strlen(fields[2]) != 1 || !strchr("LFAPSR", fields[2][0])) return false;
+        if (strlen(fields[2]) != 1 || !strchr("LFAPSRG", fields[2][0])) return false;
         float v[6] = {0, 0, 0, PROBE_V_OUT, 0, 50};   // reach defaults to 50 mm
         for (int k = 0; k < n - 3; k++) {
             v[k] = strtof(fields[3 + k], &end);

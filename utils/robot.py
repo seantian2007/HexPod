@@ -435,7 +435,8 @@ class Robot:
         ext = float(r['ext'])
         gap = (ext - PROBE_OFFSET) / PROBE_SLOPE if contact else None
         x = float(r['x']) if r.get('x', 'nan') != 'nan' else None    # toe x (body frame) at contact
-        return dict(contact=contact, ext=ext, gap=gap, x=x, base=float(r['base']), peak=float(r['peak']), by=r['by'])
+        y = float(r['y']) if r.get('y', 'nan') != 'nan' else None    # toe y (body frame) at contact
+        return dict(contact=contact, ext=ext, gap=gap, x=x, y=y, base=float(r['base']), peak=float(r['peak']), by=r['by'])
 
     def sweep(self, reach, max_mm=SWEEP_MAX, lift_mm=50):
         """X8: find where the wall on the left ENDS. L2 goes out `reach` mm to the left (past the

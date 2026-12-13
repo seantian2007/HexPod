@@ -83,10 +83,33 @@ AP_CONVEX_MAX = 15.0    # deg: after a CONVEX turn the gyro already turned ~90 a
                         # walk AP_VERIFY_WALK along the wall and measure again
 AP_VERIFY_WALK = 100.0  # mm
 AP_CONFIRM = 8.0        # deg
-CORNER_RANGE = (25.0, 125.0)   # deg: |corner| outside this (gyro turn + A/P) is not a believable corner
+CORNER_RANGE = (12.0, 125.0)   # deg: |corner| outside this (gyro turn + A/P) is not a believable corner
+                               # (low end 25 -> 12 on Dec 13: the Dec 12 field's H->I corner is 22 deg)
 EKF_N_CHECK = 25.0      # deg: slip estimate above this (walls are 7-14, X8 wall A 32) or the steering stuck at
 EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a heading error looks like slip to the
                         # EKF (wall E: n 39-45, phi 45 on 9 of 10 walks, gap held, nothing noticed)
+# Concave corners (Dec 13, after run 184006): turned in steps of at most TURN_STEP with an A/P after each,
+# stopping once parallel to the new wall, instead of a coarse -90 first (22 deg H->I would be over-turned 68).
+TURN_STEP = 30.0        # deg per step
+TURN_MAX = 135.0        # deg: give up stepping (fall back to the settle search) past this much
+TURN_ITERS = 9
+TURN_OK = 4.0           # deg: the stepped turn stops when the A/P is this close to parallel ...
+TURN_LINE = 6.0         # mm: ... and an L probe (x = 0) lies on the A-P line within this: A and P on ONE wall.
+                        # Sim Dec 13: after the first 30 deg step at a 45 deg corner A touched the new wall and
+                        # P the old one, reading -7 deg (looked parallel) -> corner 36 instead of 45.
+TURN_MIXED_STEP = 10.0  # deg further right when A and P were on two walls (still under-turned)
+SHALLOW_TURN_MAX = 60.0 # deg: a shallow corner's stepped turn gives up past this
+# Shallow concave corners: the L-path front probe (side G) touches a wall ahead-LEFT. A second G probe
+# with the bend G_FWD2 (30 mm further back) gives a second point; the two give the new wall's direction.
+SHALLOW_MIN, SHALLOW_MAX = 8.0, 70.0   # deg: a believable two-point angle; else one TURN_STEP and A/P
+SHALLOW_STEEP = 35.0    # deg: a two-point angle steeper than this is a normal corner (45/64/90): ignore the
+                        # ahead-left contacts on this wall and walk on to the straight-ahead contact, which
+                        # keeps the front-leg corner calibration (the Dec 12 field's 45 deg corners)
+SHALLOW_WALK = 100.0    # mm walked along the new heading before the settle A/P, so P is past the corner
+# Second corner signal: a side gap far INSIDE the EKF prediction (the wall closing in, ~0.4 mm per mm
+# walked at a 22 deg corner) when the G probe missed it (nose 8 deg away from the wall: worst case)
+SHALLOW_R = -15.0       # mm innovation (sim: -12 fired on plain walls)
+SHALLOW_SIDE_MIN = 10.0 # deg: the L + A angle must close in at least this much
 EKF_CHECK_OK = 10.0     # deg: a check that found the heading right lets the slip grow this much more first
 CLOSE_MIN, CLOSE_FRAC = 400.0, 0.15   # mm: the closing corner must be this near corner 1 (dead reckoning)
 
@@ -104,6 +127,8 @@ class LoopFollower(x8.Follower):
         self._heading_check = False
         self._sat = 0
         self._n_check = EKF_N_CHECK
+        self._shallow = False            # the corner being settled was found as a shallow one (no calibration)
+        self._ignore_left = False        # this wall's ahead-left wall is a steep corner: wait for a straight hit
         orig = bot.wall_angle
 
         def wall_angle(*args, **kw):             # every A/P that worked -> two wall points
@@ -189,9 +214,20 @@ class LoopFollower(x8.Follower):
     def front(self):
         f = super().front()
         if f['contact']:
-            g = x8.front_gap(f['ext'])
-            p = self._body_to_world(x8.L1_X + g, L1_Y)
-            self.pending.append((round(p[0], 1), round(p[1], 1), 'F'))
+            if f.get('left'):                    # side G past the bend: a wall ahead-left
+                p = self._body_to_world(f['bx'], f['by'])
+                self.pending.append((round(p[0], 1), round(p[1], 1), 'G'))
+            else:
+                g = x8.front_gap(f['ext'])
+                p = self._body_to_world(x8.L1_X + g, L1_Y)
+                self.pending.append((round(p[0], 1), round(p[1], 1), 'F'))
+        return f
+
+    def front_g(self, fwd=x8.G_FWD):
+        f = super().front_g(fwd)
+        if f['contact'] and f.get('left') and fwd != x8.G_FWD:   # the second, shorter-bend probe
+            p = self._body_to_world(f['bx'], f['by'])
+            self.pending.append((round(p[0], 1), round(p[1], 1), 'G'))
         return f
 
     def ap_points(self, w):
@@ -249,7 +285,7 @@ class LoopFollower(x8.Follower):
         filter, which then crab-walks along the wall with the body turned. Slip above _n_check or the
         steering at its limit EKF_SAT_WALKS walks in a row -> A/P before the next step."""
         ended = super().ekf_step()
-        if ended or self.ekf is None:
+        if ended or self.ekf is None:            # True = wall ended, 'shallow' = side gap closing in
             return ended
         last = self.steps[-1] if self.steps else {}
         if last.get('ev') == 'walk':
@@ -332,9 +368,13 @@ class LoopFollower(x8.Follower):
             self.log(ev='ap_doubt_kept', angle=round(w['deg'], 1))
         return w
 
-    def settle(self, kind, yaw_old):
-        """After a coarse corner turn: find the new wall's direction, start its record, check the loop."""
-        w = self.checked_settle(kind, yaw_old)
+    def settle(self, kind, yaw_old, w=None):
+        """After a corner turn: find the new wall's direction (w = an A/P already taken parallel to it, from
+        the stepped turn; else the settle search), start its record, check the loop."""
+        if w is not None:
+            self.settled_lp = False
+        else:
+            w = self.checked_settle(kind, yaw_old)
         if w is None:
             print('  no wall after the corner turn: stopping')
             return False
@@ -344,6 +384,7 @@ class LoopFollower(x8.Follower):
         self.trend_ref, self.trend = None, []
         self.new_wall = True
         self._n_check, self._sat, self._heading_check = EKF_N_CHECK, 0, False
+        self._ignore_left = False
         corner = x9_close.wrap(self.wall_yaw - yaw_old)
         prev = self.cur
         prev['length_odo'] = round(self.dist)
@@ -467,10 +508,130 @@ class LoopFollower(x8.Follower):
         if back > 0:
             self.walk(-back)
         self.mark()
-        self.bot.turn(-90)
         self.wall_yaw = None
         self.new_heading()
-        return self.settle('concave', yaw_old)
+        w = self.stepped_turn(yaw_old, first=-TURN_STEP)
+        return self.settle('concave', yaw_old, w)
+
+    def stepped_turn(self, yaw_old, first, max_turn=TURN_MAX):
+        """Concave corner turn (Dec 13): turn `first`, then A/P after every step of at most TURN_STEP.
+        A reading that still matches the OLD wall (corner under CORNER_RANGE[0]) or a miss -> one more
+        step right; a reading of the new wall -> turn by it (at most TURN_STEP) until parallel (A/P within
+        AP_CONFIRM). Returns that last A/P as dict(deg, gap), or None (then settle searches as before)."""
+        step = first
+        for i in range(TURN_ITERS):
+            if step:
+                self.bot.turn(step)
+            turned = x9_close.wrap(self.bot.yaw() - yaw_old)
+            n0 = len(self.cur['pts'])
+            w = self.bot.wall_angle(None)
+            if w is None:
+                del self.cur['pts'][n0:]
+                self.log(ev='turn_step', turned=round(turned, 1), angle=None)
+                if abs(turned) >= max_turn:
+                    break
+                step = -TURN_STEP
+                continue
+            corner = x9_close.wrap(turned + w['deg'])
+            self.log(ev='turn_step', turned=round(turned, 1), angle=round(w['deg'], 1), corner=round(corner, 1),
+                     gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
+            if abs(corner) < CORNER_RANGE[0]:    # still the wall we came along
+                del self.cur['pts'][n0:]
+                if abs(turned) >= max_turn:
+                    break
+                step = -TURN_STEP
+                continue
+            if abs(w['deg']) <= TURN_OK:
+                lp = self.bot.probe('L')
+                mid = (w['gap_a'] + w['gap_p']) / 2
+                off = lp['gap'] - mid if lp['contact'] else None
+                self.log(ev='turn_line', gap_l=round(lp['gap'], 1) if lp['contact'] else None,
+                         off=round(off, 1) if off is not None else None)
+                if off is not None and abs(off) <= TURN_LINE:
+                    self._point(0.0, lp['gap'], 'L')
+                    return dict(deg=w['deg'], gap=mid)
+                del self.cur['pts'][n0:]
+                step = -TURN_MIXED_STEP          # A and P on two walls: not round the corner yet
+                continue
+            del self.cur['pts'][n0:]
+            step = max(-TURN_STEP, min(TURN_STEP, w['deg']))
+        self.log(ev='turn_step_gave_up', turned=round(x9_close.wrap(self.bot.yaw() - yaw_old), 1))
+        return None
+
+    def _turn_in_steps(self, deg):
+        rem = deg
+        while abs(rem) > 0.5:
+            st = max(-TURN_STEP, min(TURN_STEP, rem))
+            self.bot.turn(st)
+            rem -= st
+
+    def shallow(self, f):
+        """The G probe touched a wall ahead-LEFT: a shallow concave corner. A second G probe with the bend
+        30 mm further back gives a second point; the line through the two is the new wall's direction.
+        Turn by it (steps of at most TURN_STEP), walk SHALLOW_WALK along it so A and P are both past the
+        corner, then the stepped turn's A/P settles it. No corner calibration here: neither the front nor
+        the rear leg has a wall to probe along at a shallow corner."""
+        yaw_old = self.wall_yaw if self.wall_yaw is not None else self.bot.yaw()
+        q1 = self.pending[-1]
+        g2 = self.front_g(x8.G_FWD2)
+        theta = None
+        if g2['contact'] and not g2.get('left'):
+            self.log(ev='shallow_ahead', ext=g2['ext'])     # the wall is straight ahead after all
+            return self.concave(x8.front_gap(g2['ext']))
+        if g2['contact']:
+            q2 = self.pending[-1]
+            theta = x9_close.wrap(math.degrees(math.atan2(q1[1] - q2[1], q1[0] - q2[0])) - yaw_old)
+        self.log(ev='shallow', theta=round(theta, 1) if theta is not None else None,
+                 q1=(round(q1[0]), round(q1[1])))
+        if theta is not None and -theta > SHALLOW_STEEP:
+            self.log(ev='shallow_steep', theta=round(theta, 1))
+            self._ignore_left = True             # a normal corner ahead: the straight probe will meet it
+            return True
+        if theta is None or not SHALLOW_MIN <= -theta <= SHALLOW_MAX:
+            theta = -TURN_STEP
+        self.mark()
+        self.wall_yaw = None
+        self.new_heading()
+        self._shallow = True
+        self._turn_in_steps(theta)
+        walked, fg = self.walk_watching(SHALLOW_WALK)
+        self.log(ev='shallow_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
+        w = self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX)
+        return self.settle('concave', yaw_old, w)
+
+    def shallow_signal(self, r, z):
+        """x8 ekf_step hook: the side gap came in far inside the prediction -> maybe a shallow corner the
+        G probe missed. True stops the step (the main loop then calls shallow_side)."""
+        if r < SHALLOW_R and getattr(self.a, 'front_probe', 'F') == 'G':
+            self.log(ev='shallow_side', r=round(r, 1), gap=round(z, 1))
+            self._side_gap = z
+            return True
+        return False
+
+    def shallow_side(self):
+        """Second corner signal: L2 already sees a wall closing in. L (x = 0) and A (x = +60) are both past
+        the corner, so their angle is the new wall's. Under SHALLOW_MIN: not a corner (slip), go on."""
+        yaw_old = self.wall_yaw if self.wall_yaw is not None else self.bot.yaw()
+        z = self._side_gap
+        a = self.bot.probe('A')
+        if not a['contact']:
+            self.log(ev='shallow_side_no', a=None)
+            self.keep_gap(z)
+            return True
+        deg = math.degrees(math.atan2(a['gap'] - z, PROBE_DX))
+        self.log(ev='shallow_side_angle', angle=round(deg, 1), gap_a=round(a['gap'], 1), gap_l=round(z, 1))
+        if deg > -SHALLOW_SIDE_MIN or min(a['gap'], z) <= AP_TOUCH:   # touching readings say nothing
+            self.keep_gap(z)                     # not closing in steeply enough: slip, carry on
+            return True
+        self.mark()
+        self.wall_yaw = None
+        self.new_heading()
+        self._shallow = True
+        self._turn_in_steps(deg)
+        walked, fg = self.walk_watching(SHALLOW_WALK / 2)
+        self.log(ev='shallow_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
+        w = self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX)
+        return self.settle('concave', yaw_old, w)
 
     def convex(self, extra=0.0):
         yaw_old = self.wall_yaw
@@ -567,12 +728,23 @@ class LoopFollower(x8.Follower):
                         self.measure_height()
             f = self.front()
             if f['contact']:
+                if f.get('left') and not self._ignore_left:
+                    self.log(ev='front_left', ext=f['ext'], bx=round(f['bx']), by=round(f['by']))
+                    if not self.shallow(f):
+                        return
+                    continue
+            if f['contact'] and not f.get('left'):
                 g = x8.front_gap(f['ext'])
                 self.log(ev='front', ext=f['ext'], gap=round(g, 1))
                 if not self.concave(g):
                     return
                 continue
-            if self.ekf_step():
+            res = self.ekf_step()
+            if res == 'shallow':
+                if not self.shallow_side():
+                    return
+                continue
+            if res:
                 if not self.convex():
                     return
         if not self.closed:
@@ -621,6 +793,8 @@ def main():
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
+                    help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     add_link_args(ap)
     a = ap.parse_args()
     a.ctrl = 'ekf'

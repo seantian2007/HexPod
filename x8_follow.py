@@ -42,6 +42,7 @@ from utils.robot import DRIFT_DEG, FAST_V, SWEEP_X0, Robot, ext_for
 
 TOE_RADIUS = 260.0      # body centre -> any toe while standing (mm): the circle the toes sweep when turning
 L1_X = 225.5            # L1 toe ahead of the body centre (mm)
+L1_Y = 130.2            # L1 toe left of the body centre (mm)
 # front probe (L1 forward), X8a 2026-11-27: ext = 1.0 * gap + 27 (gap 0..60 mm, residual std 5 mm);
 # a wall 88 mm ahead was out of reach. So a front miss only says "nothing within ~60 mm":
 # never walk further than FRONT_SAFE between two front probes, or L1 walks into the wall.
@@ -50,6 +51,14 @@ FRONT_SAFE = 50.0
 FRONT_MAX = 80.0        # front probe reach (ext): sees a wall up to ~53 mm ahead > one step. Saves ~1 s per miss
 FRONT_V = 40.0          # mm/s all the way out (where the front wall is is never known in advance); 30 -> 40 (firmware max)
 FRONT_LIFT = 30.0       # mm: front probes lift only this much (was 50): -0.8 s per probe
+# Side G (Dec 13, needs the Dec 13 firmware): L1 goes G_FWD straight forward (like F), then left, on one
+# path; ext = path length. A contact past the bend (ext > G_FWD) is a wall AHEAD-LEFT: a shallow concave
+# corner (Dec 12 field H->I, 22 deg), which a straight F probe never touches (run 184006). Geometry:
+# /mnt/project-files/dec12-experiment/sim/probe_geometry/final.py.
+G_FWD = 75.0            # mm forward before the bend (the same forward reach as F at FRONT_MAX 80)
+G_FWD2 = 45.0           # mm: the second, shorter-bend probe that gives a second point on an ahead-left wall
+G_MAX = 135.0           # mm: path length cap (firmware PROBE_G_MAX); fwd 75 -> 60 mm left
+G_LEFT_OFFSET = 13.0    # mm the toe moves on after meeting a wall before the contact is confirmed (front line b)
 SIDE_MARGIN = 15.0      # side probes go fast until this far short of the ext the last gap predicts
 CLOSE_GAP = 45.0        # mm: a probe that touched at <= this gap proves the body is near the wall, so a
                         # neighbouring miss means the wall ENDED, not drift (X8 run 5: strafing in to
@@ -206,6 +215,9 @@ class Follower:
         on the last 2 frames, threshold 150): single-frame noise reaches ~220 mA in this run, while a
         real front contact only rises ~170-220 mA, so a higher threshold would also lose real walls.
         Instead a hit is accepted only if a second, all-slow probe also touches by first ext + 15 mm."""
+        side = getattr(self.a, 'front_probe', 'F')
+        if side == 'G':
+            return self.front_g()
         f = self.bot.probe('F', max_mm=FRONT_MAX, lift_mm=FRONT_LIFT, v_fast=FRONT_V, slow_from=FRONT_MAX)
         if not f['contact']:
             return f
@@ -214,6 +226,26 @@ class Follower:
             return g
         self.log(ev='front_false', ext=f['ext'])
         return dict(f, contact=False)
+
+    def front_g(self, fwd=G_FWD):
+        """Front probe with the L path (side G), confirmed the same way as F. The result has left=True
+        when the contact came past the bend (a wall ahead-left), with the wall point (bx, by) in the body
+        frame; a contact before the bend is a wall straight ahead, ext read like an F probe."""
+        f = self.bot.probe('G', max_mm=G_MAX, lift_mm=FRONT_LIFT, v_fast=FRONT_V, slow_from=G_MAX, reach=fwd)
+        if f['contact']:
+            g = self.bot.probe('G', max_mm=min(G_MAX, f['ext'] + 15), lift_mm=FRONT_LIFT, reach=fwd)
+            if not g['contact']:
+                self.log(ev='front_false', ext=f['ext'])
+                return dict(f, contact=False, left=False)
+            f = g
+        else:
+            return dict(f, left=False)
+        left = f['ext'] > fwd + 1.0
+        if left:                           # wall point: the toe at the bend, then out to the left
+            f = dict(f, left=True, bx=L1_X + fwd, by=L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET))
+        else:
+            f = dict(f, left=False)
+        return f
 
     def side(self):
         """Side probe, fast until SIDE_MARGIN short of where the last gap says the wall is."""
@@ -463,6 +495,9 @@ class Follower:
         self.log(ev='seek', moved=round(moved))
         return self.settle_on_new_wall('convex', turned, y0)
 
+    def shallow_signal(self, r, z):
+        return False
+
     def ekf_step(self):
         """--ctrl ekf, one step after the front probe: side probe (every --side-every steps, or every
         step while the gap estimate is off), filter update / wall-end test, then walk one step with
@@ -486,6 +521,8 @@ class Follower:
                 z = s['gap']
                 r, S = e.innovation(z)
                 d = r / math.sqrt(S)
+                if self.shallow_signal(r, z):      # x9: the wall closing in = maybe a shallow corner
+                    return 'shallow'
                 if d > self.a.gate:                # far more outward than slip can explain: the wall end
                     self.log(ev='ekf_end', gap=round(z, 1), pred=round(e.g, 1), d=round(d, 2))
                     self.last_gap = None

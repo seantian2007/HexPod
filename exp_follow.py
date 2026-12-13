@@ -61,15 +61,16 @@ class ExpFollower(x9_loop.LoopFollower):
                 fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
         return super().concave(fgap)
 
-    def settle(self, kind, yaw_old):
-        ok = super().settle(kind, yaw_old)
+    def settle(self, kind, yaw_old, w=None):
+        shallow, self._shallow = self._shallow, False
+        ok = super().settle(kind, yaw_old, w)
         if self.corners:
             self.rlog.ev('corner', **self.corners[-1])
         if not ok:
             return ok
         if self.closed:
             self.rlog.ev('loop_closed', corners=len(self.corners), kind=self.kind)
-        elif kind == 'concave' and self.cal is not None:
+        elif kind == 'concave' and self.cal is not None and not shallow:
             print(f'  corner calibration, rear leg: wall {self.widx}')
             res = self.cal.run('R')
             self.scales.setdefault(self.widx, {})['start'] = res
@@ -142,6 +143,8 @@ def parse(desc, cal):
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
+                    help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     ap.add_argument('--truth', default='dec12_course.json', help='course tape measurements for the map report ("" = none)')
     if cal:
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
