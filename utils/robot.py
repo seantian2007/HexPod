@@ -137,6 +137,7 @@ def can_reach(lift, last_ext):
     return e_min + REACH_MARGIN <= last_ext and expect + 1 <= e_max   # e_max already has 5 mm IK margin
 
 
+IMU_READY_S = 20.0        # ready(): wait this long for the first imu_yaw (was 6)
 SWEEP_X0 = 20.0           # X8 sweep (side S) starts this far forward of L2's standing spot (= firmware)
 SWEEP_MAX = 130.0         # longest sweep: to x = -110
 SWEEP_BIAS = 9.5          # X8 sweep calibration 2026-11-28 (4 rounds, true 0/20/55/70 mm): ext - 20 read
@@ -373,12 +374,20 @@ class Robot:
     # ---------- primitives ----------
     def ready(self):
         get_ready(self.link, 'tripod')
-        end = time.time() + 6                  # the gyro bias needs ~1.5 s of standing still
-        while time.time() < end:
-            if not math.isnan(self._frame()['imu_yaw']):
+        # the gyro bias needs ~1.5 s of standing still. Dec 13 (exp5 on Windows): 10 of 11 starts stopped at
+        # 6 s; wait up to IMU_READY_S and say what is missing
+        t0 = time.time()
+        warned = False
+        while time.time() < t0 + IMU_READY_S:
+            f = self._frame()
+            if not math.isnan(f['imu_yaw']):
                 return
+            if not warned and time.time() > t0 + 6:
+                print('  waiting for the IMU heading (keep the robot still; no frames with imu_yaw yet) ...')
+                warned = True
             time.sleep(0.1)
-        raise RuntimeError('IMU heading still not ready after 6 s')
+        raise RuntimeError(f'IMU heading still not ready after {IMU_READY_S:.0f} s '
+                           '(IMU wiring / power, or the robot was moving while the gyro bias was measured)')
 
     def turn(self, deg, tol=2.0, _retry=True, comp=True):
         """Turn deg (CCW +) in place, stopping on the gyro heading. Returns the turn measured by the gyro.

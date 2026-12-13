@@ -37,6 +37,7 @@ import math
 import os
 import time
 
+from utils.corner_cal import body_u
 from utils.esp_link import add_link_args, open_link
 from utils.robot import DRIFT_DEG, FAST_V, SWEEP_X0, Robot, ext_for
 
@@ -82,6 +83,11 @@ FAR_GAP = 60.0          # mm: a side miss after a gap above this may just be dri
                         # at or below it the wall has ENDED (X8 run 161113: strafing in 4 + 2 times after a
                         # real wall end is what this replaces)
 SWEEP_REACH_PAST = 25.0 # sweep: L2 goes this far PAST the old wall line (last gap + this), 30..70 mm
+SWEEP_GAP_MIN = 30.0    # mm: closer to the wall than this -> strafe out before sweeping. Dec 13 exp5: the robot
+                        # drifted to a 3-15 mm gap and the upper leg hit the wall while L2 swung out to the left
+EDGE_CAL_N = 2          # Dec 13: at a wall end, this many sweep calibrations of the wall's walk scale:
+EDGE_BEHIND = 45.0      # back up to ~this far BEFORE the end, walk two --step walks forward, sweep after each:
+EDGE_WIN = (-15.0, 100.0)  # the second walk (forward after forward, as along a wall) = one estimate of s
 SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back as the last side hit allows
 # --ctrl ekf (2026-11-29, x9prep: replay on the 8 X8 runs + Monte Carlo, /mnt stage8/x9prep)
 EKF_R = 2.8                 # side-probe gap noise, mm (X5)
@@ -180,6 +186,7 @@ class Follower:
         self.trend = []            # gap change per mm walked between such probes
         self.ekf = None            # --ctrl ekf: GapEKF of the current wall (None = no gap known yet)
         self.new_wall = True       # the next ekf_start() is on a new wall: start n from EKF_N0
+        self.edge_cal_n = getattr(a, 'edge_cal', 0) or 0   # Dec 13: sweep calibrations at wall ends
 
     def log(self, **kw):
         kw.update(step=self.k, yaw=round(self.bot.yaw(), 1), along=round(self.dist), t=time.strftime('%H:%M:%S'))
@@ -430,15 +437,27 @@ class Follower:
         touch the wall's END face -> how far the body centre is already past the end. Replaces
         the fixed --clear walk, which overshot by the 0..100 mm the body had already passed.
         Returns past (mm), or None if the wall has not ended after all."""
+        gap = self.prev_gap if self.prev_gap is not None else self.a.gap
+        if gap < SWEEP_GAP_MIN:                  # exp5: too close -> the femur touches the end face first
+            self.strafe(-(SWEEP_GAP_MIN - gap))
+            self.prev_gap = gap = SWEEP_GAP_MIN
+            self.log(ev='sweep_strafe_out', gap=round(gap, 1))
+        retried = False
         for k in range(3):
-            gap = self.prev_gap if self.prev_gap is not None else self.a.gap
-            reach = min(70.0, max(30.0, gap + SWEEP_REACH_PAST))
-            sw = self.bot.sweep(reach)
-            self.log(ev='sweep', state=sw['state'], reach=round(reach),
-                     past=round(sw['past'], 1) if sw['past'] is not None else None)
+            sw = self._sweep()
             if sw['state'] == 'end':
-                return max(sw['past'], -SWEEP_X0)
+                past = max(sw['past'], -SWEEP_X0)
+                return self.edge_cal(past) if self.edge_cal_n > 0 else past
             if sw['state'] == 'none':
+                # Dec 13: the side probe runs every 2nd walk, so the end can be up to ~140 mm back while
+                # the sweep reaches ~110: back up one walk and sweep again before guessing
+                if not retried:
+                    retried = True
+                    self.dist -= abs(self.walk(-self.a.step))
+                    sw = self._sweep()
+                    if sw['state'] == 'end':
+                        past = max(sw['past'], -SWEEP_X0)
+                        return self.edge_cal(past) if self.edge_cal_n > 0 else past
                 # the last side probe <= 100 mm back still touched, so the end cannot be further
                 # back than that: if the sweep found nothing, under-walk rather than overshoot
                 return SWEEP_NONE_PAST
@@ -449,6 +468,61 @@ class Follower:
                 if fg is not None:
                     return None
         return None
+
+    def _sweep(self):
+        gap = self.prev_gap if self.prev_gap is not None else self.a.gap
+        reach = min(70.0, max(30.0, gap + SWEEP_REACH_PAST))
+        sw = self.bot.sweep(reach)
+        self.log(ev='sweep', state=sw['state'], reach=round(reach),
+                 past=round(sw['past'], 1) if sw['past'] is not None else None)
+        return sw
+
+    def _odo(self):
+        f = self.bot._frame()
+        return f['odo_x'], f['odo_y'], f['odo_yaw']
+
+    def edge_cal(self, past):
+        """Dec 13: walk scale of the wall just ended, with its END as the ruler (sweep, ~2 mm repeatable).
+        Back up to ~EDGE_BEHIND mm before the end, walk --step forward (a start, not measured as a step),
+        sweep (p1), walk --step forward again (forward after forward, as along the wall), sweep (p2):
+        s = (p2 - p1) / forward odometry. EDGE_CAL_N rounds. Returns the last measured past."""
+        est = []
+        for k in range(self.edge_cal_n):
+            self.dist -= abs(self.walk(-(past + EDGE_BEHIND)))
+            self.dist += self.walk(self.a.step)
+            sw = self._sweep()
+            if sw['state'] != 'end' or not (EDGE_WIN[0] <= sw['past'] <= EDGE_WIN[1]):
+                self.log(ev='edge_cal_lost', round=k + 1, state=sw['state'])
+                if sw['state'] == 'end':
+                    past = max(sw['past'], -SWEEP_X0)
+                    continue
+                # the end is still ahead ('wall'): one more walk forward finds it again
+                self.dist += self.walk(self.a.step)
+                sw = self._sweep()
+                if sw['state'] == 'end':
+                    past = max(sw['past'], -SWEEP_X0)
+                    continue
+                past = SWEEP_NONE_PAST if sw['state'] == 'none' else 0.0
+                break
+            p1, o1 = sw['past'], self._odo()
+            self.dist += self.walk(self.a.step)
+            o2 = self._odo()
+            sw = self._sweep()
+            if sw['state'] != 'end':
+                self.log(ev='edge_cal_lost', round=k + 1, state=sw['state'])
+                past = SWEEP_NONE_PAST if sw['state'] == 'none' else p1
+                break
+            past = max(sw['past'], -SWEEP_X0)
+            ux, uy = body_u(o1, o2)
+            if ux > 15 and EDGE_WIN[0] <= sw['past'] <= EDGE_WIN[1]:
+                s = (sw['past'] - p1) / ux
+                est.append(round(s, 4))
+                self.log(ev='edge_cal', round=k + 1, p1=round(p1, 1), p2=round(sw['past'], 1),
+                         ux=round(ux, 1), uy=round(uy, 1), s=round(s, 4))
+        if est:
+            self.log(ev='edge_cal_result', s=est, n=len(est))
+            print('  ==> edge calibration (wall end as a ruler): s = ' + ' '.join(f'{v:.3f}' for v in est))
+        return past
 
     def convex(self, extra=0.0):
         """Wall ended on the left. Geometry (wall end = corner C, old wall gap g ~ 25 mm):

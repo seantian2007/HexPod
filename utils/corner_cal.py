@@ -46,6 +46,13 @@ SLOW_MARGIN = 25.0   # speed (10 mm/s for R since the Dec 12 firmware fix, 20 be
 NEAR_TOL = 10.0      # mm: after a return the gap must be <= near + this, else extra approach moves (no estimate)
 NEAR_FIX_MAX = 3     # at most this many extra approach moves per round trip
 OUTLIER = 0.30       # an estimate further than this from the median is dropped
+# Dec 13 (lap 1+2 calibrations): forward calibration moves fit real = 1.32 u - 12 mm (47 moves, all short and all
+# right after a backward move), so s_fwd ~0.95 while the walls need ~1.25-1.45. To split a loss on the first move
+# after a reversal from the scale itself, the front calibration ends with PAIR_N pairs of two EQUAL forward moves:
+# from ~PAIR_FAR mm, PAIR_STEP forward (after the backward move = 'rev'), PAIR_STEP again ('cont'). Logged apart.
+PAIR_N = 2
+PAIR_FAR = 70.0      # mm gap to start a pair from (front probe sees <= ~77)
+PAIR_STEP = 25.0     # mm (real, estimate) per pair move: 70 -> 45 -> 20
 
 
 def body_u(o0, o1):
@@ -95,6 +102,7 @@ class CornerCal:
         self.bot, self.walk, self.log = bot, walk, run
         self.between = between
         self.n, self.step, self.near = n, step, near
+        self.pairs = PAIR_N
         self.ruler = ruler
         self.along, self.lat = along, lat
         self.gains = probe_gain()
@@ -202,14 +210,33 @@ class CornerCal:
                     r['resume'] = 1                          # no estimate from near -> resume
                     if not r['contact']:
                         break
+            if side == 'F' and r['contact'] and self.pairs > 0:
+                self.pair_block(side, sg)
             return self.result(side, ok=True)
         finally:
             if self.log is not None:
                 self.log.ctx.pop('cal', None)
 
+    def pair_block(self, side, sg):
+        """PAIR_N x: back off to ~PAIR_FAR, then two equal forward moves (rev, cont), probing after each."""
+        r = self.stops[-1]
+        for k in range(self.pairs):
+            self.move(-sg * max(MIN_U, PAIR_FAR - r['gap']))
+            r = self.stop(side, f'pair{k + 1}_far')
+            if not r['contact']:                   # out of reach: come back, no pair
+                self.move(sg * 30.0)
+                self.stop(side, f'pair{k + 1}_lost')
+                return
+            for kind in ('rev', 'cont'):
+                self.move(sg * PAIR_STEP)
+                r = self.stop(side, f'pair{k + 1}_{kind}')
+                if not r['contact']:
+                    return
+
     def result(self, side, ok, why=None):
         sg = 1.0 if side == 'F' else -1.0
         fwd, back, pairs = [], [], []
+        pair_s = {'rev': [], 'cont': []}
         for a, b in zip(self.stops, self.stops[1:]):
             if not (a['contact'] and b['contact']) or b.get('resume'):
                 continue
@@ -217,19 +244,27 @@ class CornerCal:
             if abs(ux) < MIN_U:
                 continue
             s = -sg * (b['gap'] - a['gap']) / ux
-            pairs.append(dict(ux=round(ux, 1), uy=round(uy, 1), dgap=round(b['gap'] - a['gap'], 1), s=round(s, 4)))
+            kind = b['label'].split('_')[-1] if b['label'].startswith('pair') else None
+            pairs.append(dict(ux=round(ux, 1), uy=round(uy, 1), dgap=round(b['gap'] - a['gap'], 1), s=round(s, 4),
+                              **({'kind': kind} if kind else {})))
+            if kind in pair_s and ux > 0:
+                pair_s[kind].append(dict(s=round(s, 4), ux=round(ux, 1), real=round(-sg * (b['gap'] - a['gap']), 1)))
+                continue                           # kept apart: s_fwd keeps its old meaning
             (fwd if ux > 0 else back).append(s)
         F, B = summarize(fwd), summarize(back)
         last = next((x['gap'] for x in reversed(self.stops) if x['contact']), None)
         book = self.book(side)
         res = dict(side=side, ok=ok and F['n'] > 0, why=why, book=book, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
                    n_fwd=F['n'], dropped_fwd=F['dropped'], s_back=B['s'], sd_back=B['sd'], n_back=B['n'],
-                   pairs=pairs, last_gap=last, n_stops=len(self.stops), gains=self.gains[
+                   pairs=pairs, pair_rev=pair_s['rev'], pair_cont=pair_s['cont'], last_gap=last, n_stops=len(self.stops), gains=self.gains[
                        'front' if side == 'F' else 'rear'])
         if res['ok']:
             sd = f", sd {F['sd']:.3f} -> +-{F['sem']:.3f}" if F['sd'] is not None else ''
             print(f"    ==> {side} calibration: forward s = {F['s']:.3f} ({F['n']} moves{sd})"
                   + (f", backward s = {B['s']:.3f} ({B['n']})" if B['s'] is not None else ''))
+            for kind in ('rev', 'cont'):
+                if pair_s[kind]:
+                    print(f"        pair {kind:4s}: s " + ' '.join(f"{p['s']:.3f}" for p in pair_s[kind]))
         self._ev('cal_result', **{k: v for k, v in res.items()})
         return res
 

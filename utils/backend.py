@@ -58,6 +58,9 @@ ABLATIONS = {
     'fixed_scale': dict(cal=False, slope=False, closure=True, fixed=True),
     'old_odo': dict(cal=True, slope=True, closure=True, fixed=False, CALMOVE=False, SBACK=False),
     'cal_s': dict(cal=True, slope=True, closure=True, fixed=False, CAL_S=True),   # Dec 13 default before: s priors on
+    # Dec 13 (lap 3 on): no exp1 slope model, the walls' s from the lap itself only: the 'cont' moves of the front
+    # calibrations' equal-move pairs and the wall-end sweep calibrations (edge_cal), s_w ~ shared mean
+    'incal': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True),
 }
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
@@ -215,7 +218,10 @@ ENV = os.environ
 # CAL_S off (Dec 13): the corner calibrations' s_fwd (short walks next to the end wall) came out ~0.95 where the
 # walls need ~1.15; as priors on the wall scale they made 3 of 3 runs worse (lap1 r1 13.4 -> 14.5 %, lap1 r2
 # 2.0 -> 2.7, lap2 r1 14.4 -> 17.0). The calibration blocks still count as displacement factors (CALMOVE).
-OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False)
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False)
+SIG_INCAL_ONE = 0.08    # one in-lap scale estimate (pair cont: 25 mm moves, gap sd ~3 mm; edge: ~55 mm, sweep ~2 mm)
+SIG_INCAL_MIN = 0.03
+SIG_S_MEAN = 0.10       # incal: each wall's s around the lap's shared mean s_bar (free)
 _ABL = {}
 
 
@@ -537,6 +543,25 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             th = float(np.mean(slopes[w]))
             G.add([S[w]], lambda v, s=sm['A'] + sm['B'] * th: v[0] - s, sm.get('sigma') or 0.06, 'slope')
             n_slope += 1
+    if not abl['fixed'] and flag('INCAL'):
+        inc = {}
+        for e in evs:
+            if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('pair_cont'):
+                inc.setdefault(wmap(e['wall']), []).extend(p['s'] for p in e['pair_cont'])
+            if e.get('ev') == 'step' and e.get('step_ev') == 'edge_cal_result' and e.get('s'):
+                inc.setdefault(wmap(e['wall']), []).extend(e['s'])
+        SBAR = G.var(1, 1e-6)[0]
+        x0 = np.append(x0, float(np.mean([v for vs in inc.values() for v in vs])) if inc else 1.15) \
+            if len(x0) < G.n else x0
+        for w in scale_walls:
+            G.add([S[w], SBAR], lambda v: v[0] - v[1], SIG_S_MEAN, 'incal_mean')
+        for w, vs in inc.items():
+            if w not in S or not vs:
+                continue
+            sd = float(np.std(vs)) if len(vs) > 1 else SIG_INCAL_ONE
+            sig = max(SIG_INCAL_MIN, max(sd, SIG_INCAL_ONE / 2) / math.sqrt(len(vs)))
+            G.add([S[w]], lambda v, s=float(np.mean(vs)): v[0] - s, sig, 'incal')
+            n_cal += 1
     if abl['cal'] and not abl['fixed'] and flag('CAL_S'):
         oblique = {e['wall'] - 1 for e in evs if e.get('ev') == 'cal_oblique' and 'wall' in e}
         for e in evs:

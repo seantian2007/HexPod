@@ -58,6 +58,8 @@ class ExpFollower(x9_loop.LoopFollower):
         self.cal = CornerCal(bot, self._cal_walk, run, n=a.cal_n, step=a.cal_step,
                              between=self.cal_keep_wall, along=lambda: self._cal_along,
                              lat=lambda: self._cal_lat) if cal else None
+        if self.cal is not None:
+            self.cal.pairs = getattr(a, 'cal_pairs', corner_cal.PAIR_N)
         self.scales = {}                    # wall index -> {'start': rear result, 'end': front result}
 
     def log(self, **kw):
@@ -305,6 +307,10 @@ def parse(desc, cal):
                         help='mm: an approach move that shrinks the gap less than this counts as stalled')
         ap.add_argument('--approach-stall-n', type=int, default=corner_cal.APPROACH_STALL_N,
                         help='skip the calibration after this many stalled approach moves in a row')
+        ap.add_argument('--cal-pairs', type=int, default=corner_cal.PAIR_N,
+                        help='front calibrations end with this many equal-move pairs (rev / cont), 0 = none')
+        ap.add_argument('--edge-cal', type=int, default=x8.EDGE_CAL_N,
+                        help='convex corners: sweep calibrations of the wall just ended (sweep, step, sweep), 0 = none')
         ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
     add_link_args(ap)
     a = ap.parse_args()
