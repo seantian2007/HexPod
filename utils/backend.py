@@ -222,7 +222,7 @@ def flag(k):
         return ENV['BE_' + k] not in ('0', '')
     return OPT_DEFAULTS.get(k, False)
 
-def build(cfg, evs, F, fmap, abl, verbose=False):
+def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.clear()
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
     fr = Frames(F)
@@ -326,6 +326,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
                 stops[-1]['contacts'].append(c)
                 continue
         stops.append(dict(row=r, frame=c['frame'], contacts=[c]))
+    if end_stop and fr.n - 1 > stops[-1]['row']:   # utils.stitch: a pose where the robot really stopped
+        stops.append(dict(row=fr.n - 1, frame=int(F['frame'][-1]), contacts=[]))
 
     # ---- motion between consecutive stops
     corner_at = {e['wall']: e['corner_deg'] for e in evs if e.get('ev') == 'corner' and 'wall' in e}
