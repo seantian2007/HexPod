@@ -219,7 +219,7 @@ ENV = os.environ
 # CAL_S off (Dec 13): the corner calibrations' s_fwd (short walks next to the end wall) came out ~0.95 where the
 # walls need ~1.15; as priors on the wall scale they made 3 of 3 runs worse (lap1 r1 13.4 -> 14.5 %, lap1 r2
 # 2.0 -> 2.7, lap2 r1 14.4 -> 17.0). The calibration blocks still count as displacement factors (CALMOVE).
-OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False, CALL_LOSS=False, SHIFT_BIG=False, COV2=False, OBL_SIG=False)
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False, INCAL=False, CALL_LOSS=False, SHIFT_BIG=False, COV2=False, OBL_SIG=False, SQUARED=False, TOUCH_DROP=False, SWEEP=False, SHIFT_EST=False)
 SIG_INCAL_ONE = 0.08    # one in-lap scale estimate (pair cont: 25 mm moves, gap sd ~3 mm; edge: ~55 mm, sweep ~2 mm)
 SIG_INCAL_MIN = 0.03
 SIG_INCAL_OBLIQUE = 0.06
@@ -267,6 +267,15 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
 
     # ---- contacts (not from calibration blocks)
     probes = [e for e in evs if e.get('ev') == 'probe' and e.get('frame') is not None]
+    sweep_past = {}                      # SWEEP: S probe frame -> the toe's x behind the body centre (mm)
+    _last_s = None
+    for e in evs:
+        if e.get('ev') == 'probe' and e.get('side') == 'S':
+            _last_s = e.get('frame') if e.get('contact') else None
+        elif e.get('ev') == 'step' and e.get('step_ev') == 'sweep' and e.get('state') == 'end' and _last_s is not None:
+            if e.get('past') is not None:
+                sweep_past[_last_s] = float(e['past'])
+            _last_s = None
     contacts = []
     skip = set()
     for i, e in enumerate(probes):
@@ -276,9 +285,18 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         if s in ('L', 'A', 'P'):
             if (e.get('lift') or 50) > MAX_LIFT_CONTACT:
                 continue
+            if flag('TOUCH_DROP') and (e.get('ext') or 0.0) < 1.0:
+                continue        # the toe touched at once: the leg started in contact, the gap is only an upper bound
             g = (e['ext'] - p_off) / p_slope
             x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
             contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=(x, side_y + g), sig=SIG_SIDE, side=s))
+        elif s == 'S' and flag('SWEEP'):
+            # convex-corner sweep: the toe touched the END FACE (= the next wall) `past` mm behind the body
+            # centre, just beyond the old wall line (x8_follow.sweep: body (-past, SIDE_Y + gap + ~25))
+            past = sweep_past.get(e['frame'])
+            if past is not None:
+                contacts.append(dict(frame=e['frame'], wall=wmap(e['wall'] + 1), f=(-past, side_y + 25.0),
+                                     sig=float(ENV.get('SIG_SWEEP', '5')), side='S'))
         elif s == 'G' and flag('GPARSE'):
             nxt = probes[i + 1] if i + 1 < len(probes) else None
             if nxt and nxt['side'] == 'G' and not nxt.get('cal') and nxt.get('reach') == e.get('reach'):
@@ -352,6 +370,19 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
 
     # ---- motion between consecutive stops
     corner_at = {e['wall']: e['corner_deg'] for e in evs if e.get('ev') == 'corner' and 'wall' in e}
+    # SQUARED: rear_block turns the body square to the old wall for the rear calibration, so its rear gap
+    # does not change with a sideways move there (cot = 0), until that calibration ends
+    squared = []
+    if flag('SQUARED'):
+        sq0 = None
+        for e in evs:
+            if e.get('ev') == 'rear_square' or e.get('step_ev') == 'rear_square':
+                sq0 = e.get('frame')
+            elif sq0 is not None and e.get('ev') in ('cal_result', 'cal_skipped') and e.get('cal', e.get('side')) in ('R', None):
+                squared.append((sq0, e.get('frame')))
+                sq0 = None
+    def is_sq(fr_):
+        return any(a <= fr_ <= (b if b is not None else 1 << 60) for a, b in squared)
     segs = []
     for a_, b_ in zip(stops, stops[1:]):
         ia, ib = a_['row'], b_['row']
@@ -360,6 +391,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         strL = np.zeros(2); strR = np.zeros(2)
         callF = np.zeros(2); callB = np.zeros(2)   # CALL_LOSS: sum of the unit heading at each walk call's start
         big_right = 0.0                             # SHIFT_BIG: deg of right turns made in single turns >= 45 deg
+        small_right = 0.0                           # SHIFT_EST: deg of right turns made in smaller steps (> 3 deg)
         Msig = np.zeros((2, 2))                     # COV2: sum of each move's sigma matrix, rotated to its heading
         chunk, chunk_still = 0.0, 0
         lat_tot = 0.0
@@ -412,6 +444,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             if trans or chunk_still > 7 or t == ib:
                 if chunk <= -45.0:
                     big_right += -chunk
+                elif chunk < -3.0:
+                    small_right += -chunk
                 chunk = 0.0
         dyaw = fr.yaw[ib] - fr.yaw[ia]
         ov = None
@@ -427,10 +461,15 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             # (strafes in this segment, + = left) also changes the gap by -l*cot|c| (front and rear alike)
             c_ = corner_at.get(ga[2] + 1 if ga[0] == 'F' else ga[2])
             cot = 1.0 / math.tan(math.radians(abs(c_))) if c_ is not None and 35 <= abs(c_) <= 150 else 0.0
+            if ga[0] == 'R' and is_sq(a_['frame']) and abs(float(strafe[1])) > 5.0:
+                # squared to the old wall, the cot|c| term does not hold, and the real squaring is not exact
+                # (lap 2: a 38 mm strafe moved the rear gap by ~20 mm): no gap move across this strafe
+                ga = None
             lat = float(strafe[1])
-            ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
+            if ga is not None:
+                ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
         segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov,
-                         callF=callF, callB=callB, big_right=big_right, Msig=Msig, cot=cot))
+                         callF=callF, callB=callB, big_right=big_right, small_right=small_right, Msig=Msig, cot=cot))
 
     # ---- wall slopes from the follower's walk rows
     slopes = {}
@@ -450,6 +489,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     SB = G.var(1, 1e-6)[0]
     SL_, SR_ = G.var(1, 1e-6)[0], G.var(1, 1e-6)[0]
     LF, LB = G.var(1, 1e-4)[0], G.var(1, 1e-4)[0]   # CALL_LOSS: mm lost at the start of every walk call
+    SHB, SHS = G.var(2, 1e-3), G.var(2, 1e-3)       # SHIFT_EST: body shift per 90 deg right turn, single / stepped
     lf0, lb0 = float(ENV.get('LF0', '10')), float(ENV.get('LB0', '10'))
     if not flag('CALL_LOSS'):
         lf0 = lb0 = 0.0
@@ -465,6 +505,9 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         x0[S[w]] = s0[w]
     x0[SB], x0[SL_], x0[SR_] = sback0, sl0, sr0
     x0[LF], x0[LB] = lf0, lb0
+    shs0 = [float(v) * float(ENV.get('SHS0_K', '0.5')) for v in shift_r]
+    x0[SHB[0]], x0[SHB[1]] = shift_r
+    x0[SHS[0]], x0[SHS[1]] = shs0
     p = np.zeros(2)
     psi = math.radians(fr.yaw[stops[0]['row']])
     for k, st in enumerate(stops):
@@ -512,7 +555,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     G.add(st0, lambda v, psi0=psi0: np.array([v[0], v[1], 10 * wrap(v[2] - psi0)]), [1.0, 1.0, 10 * 1e-3], 'anchor')
     for k, sg in enumerate(segs):
         ws = sorted(sg['u'])
-        idx = P[k] + P[k + 1] + [S[w] for w in ws] + [SB, SL_, SR_, LF, LB]
+        idx = P[k] + P[k + 1] + [S[w] for w in ws] + [SB, SL_, SR_, LF, LB] + SHB + SHS
         U = [np.array(sg['u'][w][:2]) for w in ws]
         UB = sum((np.array(sg['u'][w][4:6]) for w in ws), np.zeros(2))
         stL, stR = sg['strL'], sg['strR']
@@ -525,19 +568,23 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         sts = 0.0
         if turned:
             sts = SIG_TURN_SHIFT if dyaw < 0 or not flag('SHIFT_BIG') else float(ENV.get('SIG_SHIFT_L', '10'))
+            if flag('SHIFT_EST'):
+                sts = float(ENV.get('SIG_SHIFT_EST', '12'))
             sx, sy = math.hypot(sx, sts), math.hypot(sy, sts)
         strafe = sg['strafe']
 
         kk = float(ENV.get('SIGK', str(SIG_ODO_K)))
         sx, sy = sx * kk, sy * kk
         def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw, UB=UB, stL=stL, stR=stR, use_str=use_str,
-                cF=sg['callF'], cB=sg['callB'], big_right=sg['big_right']):
+                cF=sg['callF'], cB=sg['callB'], big_right=sg['big_right'], small_right=sg['small_right']):
             pa, psa, pb, psb = v[0:2], v[2], v[3:5], v[5]
             pred = (v[6 + n + 1] * stL + v[6 + n + 2] * stR) if use_str else strafe.copy()
             pred = pred + v[6 + n] * UB - v[6 + n + 3] * cF + v[6 + n + 4] * cB
             for j in range(n):
                 pred = pred + v[6 + j] * U[j]
-            if turned and dyaw < 0:               # right turn: the body centre shifts (x3_odo)
+            if flag('SHIFT_EST'):
+                pred = pred + v[6 + n + 5:6 + n + 7] * (big_right / 90.0) + v[6 + n + 7:6 + n + 9] * (small_right / 90.0)
+            elif turned and dyaw < 0:               # right turn: the body centre shifts (x3_odo)
                 k_ = (big_right / 90.0) if flag('SHIFT_BIG') else abs(dyaw) / 90.0
                 # the shift is not in the commanded odometry; the follower's walk back (undo_turn_shift)
                 # is, so the two cancel when the shift is as calibrated
@@ -579,6 +626,14 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         G.add([SB], lambda v, s=sback0: v[0] - s, 1e-4, 'fixed')
     else:
         G.add([SB], lambda v, s=sback0: v[0] - s, float(ENV.get('SBACK_SIG', '0.3')), 'sback')
+    if flag('SHIFT_EST'):
+        # the turn shift is estimated in the lap: the single-turn value has the x3_odo calibration as its
+        # prior, the stepped-turn value (corners turned in <= 30 deg steps with A/P) is not known
+        sgb, sgs = float(ENV.get('SHB_SIG', '25')), float(ENV.get('SHS_SIG', '40'))
+        G.add(SHB, lambda v, m=np.array(shift_r, float): v - m, [sgb, sgb], 'shift')
+        G.add(SHS, lambda v, m=np.array(shs0, float): v - m, [sgs, sgs], 'shift')
+    else:
+        G.add(SHB + SHS, lambda v: v - np.array(list(shift_r) + shs0, float), [1e-3] * 4, 'fixed')
     for var, l0, key in ((LF, lf0, 'LF'), (LB, lb0, 'LB')):
         if not flag('CALL_LOSS') or key + '_FIX' in ENV:
             G.add([var], lambda v, s=float(ENV.get(key + '_FIX', l0)): v[0] - s, 1e-3, 'fixed')
@@ -664,7 +719,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
     return G, x0, dict(P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
-                       segs=segs, shift_r=shift_r), info
+                       segs=segs, shift_r=shift_r, SHB=SHB, SHS=SHS), info
 
 
 # ---------------------------------------------------------------- map from the solution
@@ -695,6 +750,8 @@ def lap(x, V):
 
 def report_one(name, G, x0, V, info, truth, verbose):
     x, cost = G.solve(x0, verbose=verbose)
+    if ENV.get('SHDBG'):
+        print(f"  [{name}] shift single {x[V['SHB']].round(1)} stepped {x[V['SHS']].round(1)} sback {x[V['SB']]:.3f}")
     res = dict(ablation=name, cost=round(cost, 1), n_factors=info['n_factors'], n_cal=info['n_cal'],
                n_slope=info['n_slope'], scales={str(w): round(float(x[i]), 4) for w, i in V['S'].items()})
     lp = lap(x, V)
