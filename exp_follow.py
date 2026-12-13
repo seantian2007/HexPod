@@ -27,6 +27,7 @@ import x8_follow as x8
 import x9_loop
 from utils import calib
 from utils import corner_cal
+from utils import live_view
 from utils.corner_cal import CAL_N, CAL_STEP, CornerCal, merge
 from utils.esp_link import add_link_args, open_link
 from utils.robot import Robot
@@ -291,6 +292,8 @@ def parse(desc, cal):
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     ap.add_argument('--truth', default='dec12_course.json', help='course tape measurements for the map report ("" = none)')
+    ap.add_argument('--no-view', action='store_true',
+                    help='no live map window (the view is still recorded: python3 -m utils.live_view <run>)')
     if cal:
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
         ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')
@@ -330,6 +333,7 @@ def run_lap(name, desc, cal):
     print(f'run folder -> {run.dir}')
     print(f'slope model: s = {model["A"]:.3f} + {model["B"]:.3f} * theta  ({model["source"]})')
     fol = ExpFollower(bot, a, run, cal=cal)
+    view = live_view.start(run.dir, fol, bot, truth=a.truth, window=not a.no_view)
     t0 = time.time()
     try:
         bot.ready()
@@ -343,6 +347,8 @@ def run_lap(name, desc, cal):
         print()
         run.ev('stopped_by_user')
     finally:
+        if view is not None:
+            view.stop()
         m = fol.map_json()
         run.save_json('frontend_map.json', m)
         run.save_csv('corners.csv', fol.corners)
