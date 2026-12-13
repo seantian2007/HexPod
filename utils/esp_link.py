@@ -26,6 +26,7 @@ ROBOT_PORT = 1234
 SERIAL_PORT = '/dev/cu.usbserial-0001'
 EVENT_COPIES = 3          # each button event is sent this many times over UDP...
 EVENT_GAP = 0.02          # ...this far apart (s); the ESP32 executes one copy per id
+SEND_TRIES = 4           # Dec 13: a failed UDP send (WiFi blip) is tried again this many times
 
 
 def add_link_args(ap):
@@ -152,6 +153,8 @@ class UdpLink(_Link):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(('', 0))               # any free port; the ESP32 answers to it
         self.sock.settimeout(0.2)
+        self._sent_ok = False
+        self.send_errors = 0
         self._pings = queue.Queue()
         self._stop = threading.Event()
         threading.Thread(target=self._reader, daemon=True).start()
@@ -160,11 +163,23 @@ class UdpLink(_Link):
         return EVENT_COPIES
 
     def send(self, line):
-        try:
-            self.sock.sendto(line.encode(), self.addr)
-        except OSError as e:                  # e.g. laptop not on the robot's WiFi
-            raise SystemExit(f'cannot reach the robot at {self.addr[0]}: {e}. '
+        """Dec 13: a send error in the middle of a run is a WiFi blip (lap 2: frames and a probe reply were lost at
+        the same moment): try again a few times, then raise ConnectionError (an OSError) for the caller to handle.
+        SystemExit (the old behaviour for every error) only if nothing was ever sent: not on the robot's WiFi."""
+        err = None
+        for k in range(SEND_TRIES):
+            try:
+                self.sock.sendto(line.encode(), self.addr)
+                self._sent_ok = True
+                return
+            except OSError as e:
+                err = e
+                self.send_errors += 1
+                time.sleep(0.02 * (k + 1))
+        if not self._sent_ok:
+            raise SystemExit(f'cannot reach the robot at {self.addr[0]}: {err}. '
                              'Is this computer connected to the hexapod-xxxx WiFi?')
+        raise ConnectionError(f'send to the robot failed {SEND_TRIES}x: {err}')
 
     def _reader(self):
         while not self._stop.is_set():

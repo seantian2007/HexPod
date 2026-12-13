@@ -84,6 +84,10 @@ AP_CONVEX_MAX = 15.0    # deg: after a CONVEX turn the gyro already turned ~90 a
 AP_VERIFY_WALK = 100.0  # mm
 AP_CONFIRM = 8.0        # deg
 CORNER_RANGE = (12.0, 125.0)   # deg: |corner| outside this (gyro turn + A/P) is not a believable corner
+BATT_WARN_V = 6.3        # Dec 13: standing bus voltage (2S Li-ion): warn once ...
+BATT_STOP_V = 6.0        # ... and stop the run cleanly after 3 passes below this (lap 2 run 2 died at 5.7-5.8 V)
+NO_PROGRESS_N = 10       # Dec 13: passes of run() in a row ...
+NO_PROGRESS_MM = 30.0    # ... that walked less than this in total and found no corner -> stop
                                # (low end 25 -> 12 on Dec 13: the Dec 12 field's H->I corner is 22 deg)
 EKF_N_CHECK = 25.0      # deg: slip estimate above this (walls are 7-14, X8 wall A 32) or the steering stuck at
 EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a heading error looks like slip to the
@@ -719,10 +723,51 @@ class LoopFollower(x8.Follower):
         self.pending += ahead
         return ok
 
+    def no_progress(self):
+        """Dec 13 watchdog for every loop of run(): NO_PROGRESS_N passes in a row with < NO_PROGRESS_MM walked
+        along the wall and no new corner = a loop that goes nowhere (whatever its cause): stop the run with a
+        clear event instead of probing for ever. True = stop."""
+        mark = (len(self.corners), getattr(self, 'closed', False))
+        d = getattr(self, 'dist', 0.0)
+        if getattr(self, '_np_mark', None) != mark or d - self._np_d0 >= NO_PROGRESS_MM or d < self._np_d0:
+            self._np_mark, self._np_d0, self._np_n = mark, d, 0
+            return False
+        self._np_n += 1
+        if self._np_n >= NO_PROGRESS_N:
+            self.log(ev='no_progress', passes=self._np_n, walked=round(d - self._np_d0, 1))
+            print(f'  NO PROGRESS: {self._np_n} passes walked {d - self._np_d0:.0f} mm and found no corner: stopping '
+                  'the run (restart it from here; utils.stitch joins the two logs)')
+            return True
+        return False
+
+    def battery_low(self):
+        """Dec 13: lap 2 run 2 ended with the frames simply stopping at 5.7 V (the ESP32 browned out mid-move).
+        Check the standing bus voltage every pass: warn at BATT_WARN_V, stop cleanly (logs saved, stitchable)
+        after 3 passes below BATT_STOP_V. True = stop."""
+        try:
+            v = float(self.bot.link.frame.get('v_bus', float('nan')))
+        except Exception:
+            return False
+        if v != v or v <= 0:
+            return False
+        if v < BATT_WARN_V and not getattr(self, '_batt_warned', False):
+            self._batt_warned = True
+            self.log(ev='battery_warn', v=round(v, 2))
+            print(f'  BATTERY {v:.2f} V: getting low')
+        self._batt_n = getattr(self, '_batt_n', 0) + 1 if v < BATT_STOP_V else 0
+        if self._batt_n >= 3:
+            self.log(ev='battery_low', v=round(v, 2))
+            print(f'  BATTERY {v:.2f} V: stopping the run before the robot browns out. Charge, put it back where it '
+                  'stands now, start a new run, then join the logs with python3 -m utils.stitch')
+            return True
+        return False
+
     def run(self):
         self.new_wall_record()
         while self.k < self.a.max_steps and len(self.corners) < self.a.corners and not self.closed:
             self.k += 1
+            if self.no_progress() or self.battery_low():
+                return
             if self.need_align:
                 if self.align() is None:
                     if self.k == 1:

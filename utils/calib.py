@@ -58,6 +58,9 @@ def apply_slope_model():
     return m
 
 
+R3_PROVISIONAL_A = 1.30
+
+
 def probe_gain():
     """dict(front=dict(a, b), rear=dict(a, b), rear_r3=dict(a, b), source). rear_r3 (R3's backward probe,
     Dec 13) is the L3 rear line until exp2_corner_cal.py rear --rear-probe B --ruler fits its own."""
@@ -67,5 +70,9 @@ def probe_gain():
         if g.get(k):
             out[k] = dict(a=g[k]['a'], b=g[k]['b'])
             out['source'] = 'calib/probe_gain.json'
-    out['rear_r3'] = dict(a=g['rear_r3']['a'], b=g['rear_r3']['b']) if g.get('rear_r3') else dict(out['rear'])
+    # not fitted yet: a provisional line from lap 2 (Dec 13, run 000122). The forward moves of the 4 rear (R3)
+    # blocks gave d(ext)/d(odo) 1.23 where the front blocks gave s_fwd 0.95 on the same floor -> a ~1.30;
+    # the L3 line (0.62) that lap 2 used made every R3 gap ~2x too big. Fit it: exp2_corner_cal.py rear --rear-probe B --ruler
+    out['rear_r3'] = (dict(a=g['rear_r3']['a'], b=g['rear_r3']['b']) if g.get('rear_r3')
+                      else dict(a=R3_PROVISIONAL_A, b=out['rear']['b'], provisional=True))
     return out

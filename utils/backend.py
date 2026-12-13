@@ -57,6 +57,7 @@ ABLATIONS = {
     'slope_only': dict(cal=False, slope=True, closure=False, fixed=False),
     'fixed_scale': dict(cal=False, slope=False, closure=True, fixed=True),
     'old_odo': dict(cal=True, slope=True, closure=True, fixed=False, CALMOVE=False, SBACK=False),
+    'cal_s': dict(cal=True, slope=True, closure=True, fixed=False, CAL_S=True),   # Dec 13 default before: s priors on
 }
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
@@ -211,7 +212,10 @@ ENV = os.environ
 #   GPARSE       side-G front probes (L-shaped, a86f986) as front contacts on the next wall
 #   TURN_FILTER  drop contacts taken during a turn except the last KEEP_LAST (the accepted A/P + L)
 #   STRAFE       strafe scales as variables (off: STRAFE_SCALE_L/_R)
-OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False)
+# CAL_S off (Dec 13): the corner calibrations' s_fwd (short walks next to the end wall) came out ~0.95 where the
+# walls need ~1.15; as priors on the wall scale they made 3 of 3 runs worse (lap1 r1 13.4 -> 14.5 %, lap1 r2
+# 2.0 -> 2.7, lap2 r1 14.4 -> 17.0). The calibration blocks still count as displacement factors (CALMOVE).
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False, CAL_S=False)
 _ABL = {}
 
 
@@ -287,10 +291,19 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                     g = (nxt['ext'] - fb) / fa
                     contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=(l1x + g, l1y),
                                          sig=SIG_FRONT, side='F'))
+    # R3 rear line (probe 'B'): the run's config line, or BE_R3A / BE_R3B (Dec 13: lap 2 ran with the L3 line
+    # 0.62 copied to R3; the forward moves of its rear blocks against the front blocks give a ~1.30)
+    r3 = (gains.get('rear_r3') or gains.get('rear') or {}) if isinstance(gains, dict) else {}
+    r3a = float(os.environ.get('BE_R3A', r3.get('a', 0) or 0)) or None
+    r3b = float(os.environ.get('BE_R3B', r3.get('b', 14.04)))
+    r3a_run = float(r3.get('a', 0) or 0) or None
+    r3_walls = {e['wall'] for e in evs if e.get('ev') == 'cal_stop' and e.get('probe') == 'B' and 'wall' in e}
     if flag('CALMOVE'):
         for e in evs:
             if e.get('ev') != 'cal_stop' or not e.get('contact') or e.get('frame_') is None or e.get('gap') is None:
                 continue
+            if e.get('probe') == 'B' and r3a and e.get('ext') is not None:
+                e = dict(e, gap=(e['ext'] - r3b) / r3a)
             if e['side'] == 'F':
                 contacts.append(dict(frame=e['frame_'], wall=wmap(e['wall'] + 1), f=(l1x + e['gap'], l1y),
                                      sig=SIG_FRONT, side='CF', cw=e['wall']))
@@ -524,7 +537,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             th = float(np.mean(slopes[w]))
             G.add([S[w]], lambda v, s=sm['A'] + sm['B'] * th: v[0] - s, sm.get('sigma') or 0.06, 'slope')
             n_slope += 1
-    if abl['cal'] and not abl['fixed']:
+    if abl['cal'] and not abl['fixed'] and flag('CAL_S'):
         oblique = {e['wall'] - 1 for e in evs if e.get('ev') == 'cal_oblique' and 'wall' in e}
         for e in evs:
             if e.get('ev') == 'cal_result' and e.get('side') == 'F' and e.get('wall') in oblique:
@@ -534,7 +547,11 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 if w not in S:
                     continue
                 sig = max(e['sem'], SIG_CAL_MIN) if e.get('sem') else SIG_CAL_ONE
-                G.add([S[w]], lambda v, s=e['s_fwd']: v[0] - s, sig, 'cal')
+                s_cal = e['s_fwd']
+                if e.get('side') == 'R' and e['wall'] in r3_walls and r3a and r3a_run:
+                    s_cal *= r3a_run / r3a          # s was measured with the run's R3 line: rescale to r3a
+                    sig *= r3a_run / r3a
+                G.add([S[w]], lambda v, s=s_cal: v[0] - s, sig, 'cal')
                 n_cal += 1
     info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)

@@ -149,6 +149,16 @@ def ext_for(gap):
     return PROBE_SLOPE * gap + PROBE_OFFSET
 
 
+class NoMotion(RuntimeError):
+    """The robot does not move when told to (Dec 13 lap 2: a WiFi send error killed the stick-sending thread, and
+    every walk after it did nothing for 20 minutes while the probes, sent from the main thread, still worked)."""
+
+
+CMD_CHECK_S = 1.5      # s of non-zero sticks with the robot's echoed command still 0 -> restart the sender
+CMD_DEAD_S = 30.0      # s of that, after the restart -> NoMotion (a longer WiFi outage ends the run)
+NO_MOTION_N = 3        # consecutive walks / strafes / turns that moved ~nothing -> NoMotion
+
+
 def clip(v, lo, hi):
     return max(lo, min(hi, v))
 
@@ -167,21 +177,104 @@ class Robot:
         self.sticks = (0.0, 0.0, 0.0)          # lx, ly, rx as esp_teleop sends them
         self._seq = 0
         self._stop = threading.Event()
-        threading.Thread(target=self._sender, daemon=True).start()
+        self.sender_errors = 0       # sends that raised (WiFi): the sender keeps going (Dec 13)
+        self.sender_restarts = 0
+        self.no_motion_n = 0         # consecutive moves that went nowhere
+        self._beat = time.time()     # last loop of the sender thread
+        self.on_event = None         # callable(name, **kw) for the run log (exp_follow sets it)
+        self._start_sender()
         # the robot streams frames only while recording, and the primitives need them
         # Dec 12 experiments: each run records into its own folder (utils/runlog.py)
         self.log_path = link.start_recording(folder) if record else None
 
     # ---------- plumbing ----------
+    def _start_sender(self):
+        self._sender_thread = threading.Thread(target=self._sender, daemon=True)
+        self._sender_thread.start()
+
     def _sender(self):
+        """Send the sticks at RATE Hz. A send that raises (a WiFi blip: OSError, or the SystemExit an older
+        UdpLink.send turned it into) must not end this thread: on Dec 13 it did, silently, and the robot never
+        moved again while the main thread kept probing."""
         t0 = time.perf_counter()
+        n = 0
         while not self._stop.is_set():
+            self._beat = time.time()
+            n += 1
             self._seq += 1
             lx, ly, rx = self.sticks
-            self.link.send(f'C,{self._seq},{lx:.3f},{ly:.3f},{rx:.3f}')
-            while time.perf_counter() < t0 + self._seq / RATE:
+            try:
+                self.link.send(f'C,{self._seq},{lx:.3f},{ly:.3f},{rx:.3f}')
+            except BaseException as e:                # noqa: B036 - the thread must survive anything
+                self.sender_errors += 1
+                if self.sender_errors <= 5 or self.sender_errors % 100 == 0:
+                    print(f'  [link] stick send failed ({self.sender_errors}): {e!r}; going on')
+                time.sleep(0.05)
+                t0, n = time.perf_counter(), 0
+                continue
+            while time.perf_counter() < t0 + n / RATE:
                 self._sample_tilt()
                 time.sleep(0.002)
+
+    def _sender_ok(self):
+        return self._sender_thread.is_alive() and time.time() - self._beat < 1.0
+
+    def _ensure_sender(self, why=''):
+        """Restart the stick sender if it died or hangs. True if it was restarted."""
+        if self._sender_ok():
+            return False
+        self.sender_restarts += 1
+        print(f'  [link] stick sender {"dead" if not self._sender_thread.is_alive() else "stalled"}: restarting {why}')
+        self._event('sender_restart', why=why, errors=self.sender_errors, n=self.sender_restarts)
+        self._start_sender()
+        return True
+
+    def _event(self, name, **kw):
+        if self.on_event:
+            try:
+                self.on_event(name, **kw)
+            except Exception:
+                pass
+
+    def _cmd_watch(self, t_cmd, f, state):
+        """Called every loop of a move while the sticks are non-zero. The robot echoes the command it got in
+        every frame (vx, vy, w): if that stays 0 for CMD_CHECK_S, the sticks are not arriving. Restart the sender
+        once; still nothing after CMD_DEAD_S more -> NoMotion. state: dict kept by the caller."""
+        state.setdefault('seen', False)
+        try:
+            echo = abs(f['vx']) + abs(f['vy']) + abs(f['w']) > 1e-3
+        except KeyError:
+            state['seen'] = True                      # an old firmware without the echo: cannot tell
+            return
+        if echo or f.get('probe', 0):
+            state['seen'] = True
+            state.pop('restart_t', None)
+            return
+        if state.get('seen'):
+            return                                    # it did move: slowing down at the end is fine
+        now = time.time()
+        if now - t_cmd < CMD_CHECK_S:
+            return
+        if 'restart_t' not in state:
+            state['restart_t'] = now
+            if not self._ensure_sender('no command echo'):
+                self._event('cmd_not_arriving', s=round(now - t_cmd, 1), sender_errors=self.sender_errors)
+                print('  [link] the robot does not echo the stick command: waiting')
+        elif now - state['restart_t'] > CMD_DEAD_S:
+            self.sticks = (0.0, 0.0, 0.0)
+            raise NoMotion(f'the robot got no motion command for {now - t_cmd:.0f} s '
+                           f'(stick sends failed {self.sender_errors} times, sender restarted {self.sender_restarts}x)')
+
+    def _moved(self, amount, need, kind):
+        """Count consecutive moves that went nowhere (|amount| < 2 when >= 15 was asked)."""
+        if need >= 15 and abs(amount) < 2.0:
+            self.no_motion_n += 1
+            self._event('no_motion', kind=kind, need=round(need, 1), n=self.no_motion_n)
+            if self.no_motion_n >= NO_MOTION_N:
+                self.no_motion_n = 0
+                raise NoMotion(f'{NO_MOTION_N} {kind}s in a row moved nothing')
+        elif need >= 15:
+            self.no_motion_n = 0
 
     def _sample_tilt(self):
         """Keep the accelerometer of every frame where the robot stands still on all six legs
@@ -222,7 +315,12 @@ class Robot:
             except queue.Empty:
                 return
 
-    def _wait_stopped(self, timeout=10):
+    def _wait_stopped(self, timeout=10, moved=True):
+        """Wait for the robot's 'stopped' line. moved=False (no motion echoed during the move): it will never
+        come, so do not wait (Dec 13: these 10 s waits made each dead walk take 22 s)."""
+        if not moved:
+            time.sleep(0.2)
+            return
         try:
             self.link.wait_for('stopped: odo', timeout)
         except TimeoutError:
@@ -289,15 +387,23 @@ class Robot:
         target = start + deg
         self._drain()
         end = time.time() + abs(deg) / W_MAX * 2 + 10
+        t_cmd, watch = time.time(), {}
         while time.time() < end:
             err = target - self.yaw()
             if abs(err) < tol:
                 break
             k = clip(abs(err) / 20.0, 0.25, 1.0)   # slow down over the last 20 deg
             self.sticks = (0.0, 0.0, -math.copysign(k, err))   # stick right = clockwise
+            self._cmd_watch(t_cmd, self._frame(), watch)
             time.sleep(1 / RATE)
         self.sticks = (0.0, 0.0, 0.0)
-        self._wait_stopped()
+        self._wait_stopped(moved=watch.get('seen', True) or abs(target - self.yaw()) < tol)
+        if abs(deg) >= 5:
+            done = abs(self.yaw() - start)
+            if done < 0.5:
+                self._moved(0.0, 15.0, 'turn')
+            else:
+                self.no_motion_n = 0
         err = target - self.yaw()
         if _retry and abs(err) > 3.0:             # the settle step overshot: one small correction
             self.turn(err, tol, _retry=False, comp=False)
@@ -348,11 +454,14 @@ class Robot:
         need = abs(dist) / scale                    # commanded mm
         self._drain()
         end = time.time() + need / V_MAX * 2 + 10
+        t_cmd, watch = time.time(), {}
         while time.time() < end:
             f = self._frame()
             done = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
             if done >= need:
                 break
+            if need > 1.0:
+                self._cmd_watch(t_cmd, f, watch)
             ly = math.copysign(clip((need - done) / 40.0, 0.3, 1.0), dist)
             # stick left (lx < 0) against the slip. The slip is to the RIGHT forward AND backward (body tilt,
             # x3_odo 2026-11-28: walk(-50) x4 drifted 30-75 mm right with -ly*tan), so steer left both ways.
@@ -363,9 +472,12 @@ class Robot:
             self.sticks = (lx, ly, rx)
             time.sleep(1 / RATE)
         self.sticks = (0.0, 0.0, 0.0)
-        self._wait_stopped()
         f = self._frame()
-        return math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale
+        self._wait_stopped(moved=watch.get('seen', True) or math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) > 1.0)
+        f = self._frame()
+        got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
+        self._moved(got, need, 'walk')
+        return got * scale
 
     def strafe(self, dist, hold_heading=True, heading=None):
         """Walk dist mm sideways, + = LEFT (toward the wall), on the commanded odometry with
@@ -378,11 +490,14 @@ class Robot:
         need = abs(dist) / scale
         self._drain()
         end = time.time() + need / V_MAX * 2 + 10
+        t_cmd, watch = time.time(), {}
         while time.time() < end:
             f = self._frame()
             done = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
             if done >= need:
                 break
+            if need > 1.0:
+                self._cmd_watch(t_cmd, f, watch)
             lx = -math.copysign(clip((need - done) / 40.0, 0.3, 1.0), dist)   # stick left (lx < 0) = left
             rx = 0.0
             if hold_heading and not math.isnan(f['imu_yaw']):
@@ -390,9 +505,12 @@ class Robot:
             self.sticks = (lx, 0.0, rx)
             time.sleep(1 / RATE)
         self.sticks = (0.0, 0.0, 0.0)
-        self._wait_stopped()
         f = self._frame()
-        return math.copysign(math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) * scale, dist)
+        self._wait_stopped(moved=watch.get('seen', True) or math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) > 1.0)
+        f = self._frame()
+        got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
+        self._moved(got, need, 'strafe')
+        return math.copysign(got * scale, dist)
 
     def _probe_once(self, side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach, retry=False):
         """Send one probe and wait for its 'probe side=' result line. Returns the line, or None if
@@ -400,7 +518,12 @@ class Robot:
         but the result line was lost over WiFi (status gaps=1), and the 30 s TimeoutError ended
         the run. A probe can simply be done again, so probe() retries instead of giving up."""
         self._drain()
-        self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach)
+        try:
+            self.link.probe(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach)
+        except OSError as e:                         # a WiFi blip: probe() tries again
+            print(f'  [link] probe send failed: {e!r}')
+            time.sleep(0.5)
+            return None
         try:
             line = self.link.wait_for('probe ', 3)   # "probe L: start" or "probe refused: ..."
         except TimeoutError:

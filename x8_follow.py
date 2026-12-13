@@ -63,10 +63,12 @@ SIDE_MARGIN = 15.0      # side probes go fast until this far short of the ext th
 CLOSE_GAP = 45.0        # mm: a probe that touched at <= this gap proves the body is near the wall, so a
                         # neighbouring miss means the wall ENDED, not drift (X8 run 5: strafing in to
                         # "confirm" a real wall end pushed the body 80 mm sideways and spoiled the corner)
-STRAFE_GAIN = 0.7       # strafe this share of the gap error per try
+STRAFE_GAIN = 0.75      # strafe this share of the gap error per try (Dec 13 fix 7: 0.7 -> 0.75)
 STRAFE_MAX = 40.0       # mm, largest single sideways correction
-STRAFE_MIN = 20.0       # mm, smallest one: run 183719 (STRAFE_SCALE_L 0.6) sent 8-16 mm strafes 6 times and
-                        # the gap never moved (37-40 mm): too short to get through a gait cycle
+STRAFE_MIN = 12.0       # mm, smallest one: run 183719 (STRAFE_SCALE_L 0.6) sent 8-16 mm strafes 6 times and
+                        # the gap never moved (37-40 mm): too short to get through a gait cycle. Dec 13 fix 7: 20 -> 12,
+                        # since STRAFE_SCALE_L/_R now turn 12 mm into 13-16 mm commanded; a fixed 20 ping-ponged
+                        # (lap 2 at H: gap 7.6 -> -20 -> 36.9 -> +20 -> 18.9)
 START_ASK_DEG = 4.0     # align(): a start A/P bigger than this asks you (t = turn / k = keep heading)
 DRIFT_GAIN = 0.6        # adapt walk's slip compensation by this share of the slip measured between side probes
                         # 0.3 -> 0.6 (2026-11-28): at the X8 start the robot slides out 9-27 deg (open floor 1-3),

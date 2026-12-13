@@ -30,7 +30,7 @@ from utils import corner_cal
 from utils import live_view
 from utils.corner_cal import CAL_N, CAL_STEP, CornerCal, merge
 from utils.esp_link import add_link_args, open_link
-from utils.robot import Robot
+from utils.robot import Robot, NoMotion
 from utils.runlog import RunLog, module_constants
 
 R3_CHECK_S = 12.0    # s: wait for the R3 test probe's answer (old firmware never answers)
@@ -326,6 +326,7 @@ def run_lap(name, desc, cal):
     run = RunLog(name, link, a)
     bot = Robot(link, folder=run.dir)
     bot.odo_mode = a.odo
+    bot.on_event = lambda name, **kw: run.ev(name, **kw)     # Dec 13: sender restarts, dead moves
     run.attach(bot)
     import utils.robot as robot_mod
     run.add_config(slope_model=model, probe_gain=gains, frames=bot.log_path,
@@ -340,9 +341,12 @@ def run_lap(name, desc, cal):
         input('robot next to the start wall on its LEFT, L2 toe ~25 mm away. Enter to start: ')
         run.ev('start')
         fol.run()
-    except (TimeoutError, RuntimeError) as e:
+    except (TimeoutError, RuntimeError, ConnectionError) as e:
         print(f'\n{e}')
-        run.ev('error', msg=str(e), tb=traceback.format_exc())
+        if isinstance(e, NoMotion):
+            print('STOPPED: the robot does not move when told to (WiFi / battery?). Check it, then start a new run '
+                  'from where it stands; python3 -m utils.stitch <this run> <next run> joins the two logs.')
+        run.ev('error', msg=str(e), kind=type(e).__name__, tb=traceback.format_exc())
     except KeyboardInterrupt:
         print()
         run.ev('stopped_by_user')
@@ -356,7 +360,9 @@ def run_lap(name, desc, cal):
         rows = fol.scale_rows()
         run.save_csv('wall_scales.csv', rows)
         run.add_config(duration_s=round(time.time() - t0), closed=fol.closed, kind=fol.kind,
-                       corners=len(fol.corners), lost_replies=bot.lost_replies)
+                       corners=len(fol.corners), lost_replies=bot.lost_replies,
+                       sender_errors=bot.sender_errors, sender_restarts=bot.sender_restarts,
+                       send_errors=getattr(link, 'send_errors', None))
         try:
             x9_loop.report(m)
         except Exception as e:
