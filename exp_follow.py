@@ -18,6 +18,7 @@ scale, concave / convex corners, loop closure, dead-reckoned map. Added here:
 """
 import argparse
 import builtins
+import math
 import os
 import time
 import traceback
@@ -30,6 +31,9 @@ from utils.esp_link import add_link_args, open_link
 from utils.robot import Robot
 from utils.runlog import RunLog, module_constants
 
+BOOK_MAX = 300.0     # mm: never move the pose more than this for one calibration block (lap 1 max ~320)
+BOOK_C_RANGE = (35.0, 150.0)   # deg: corner turns where the oblique-wall term is applied (cot), else 0
+
 
 class ExpFollower(x9_loop.LoopFollower):
     def __init__(self, bot, a, run, cal=False):
@@ -37,8 +41,12 @@ class ExpFollower(x9_loop.LoopFollower):
         self.rlog = run
         self.widx = 0                       # wall index (0 = start wall), +1 at every corner turn
         run.ctx['wall'] = 0
-        self.cal = CornerCal(bot, self.walk, run, n=a.cal_n, step=a.cal_step,
-                             between=self.cal_keep_wall) if cal else None
+        self._cal_along = 0.0               # signed forward mm of the calibration walks (dead reckoning)
+        self._cal_lat = 0.0                 # signed sideways mm (+ = left) of every strafe (dead reckoning)
+        self._pending_f = None              # front block's sideways move + heading, finished once c is known
+        self.cal = CornerCal(bot, self._cal_walk, run, n=a.cal_n, step=a.cal_step,
+                             between=self.cal_keep_wall, along=lambda: self._cal_along,
+                             lat=lambda: self._cal_lat) if cal else None
         self.scales = {}                    # wall index -> {'start': rear result, 'end': front result}
 
     def log(self, **kw):
@@ -52,10 +60,51 @@ class ExpFollower(x9_loop.LoopFollower):
         self.rlog.ctx['wall'] = self.widx
         self.rlog.ev('turn_start', yaw=round(self.bot.yaw(), 2))
 
+    def _cal_walk(self, d):
+        real = self.walk(d)
+        if real is not None:
+            self._cal_along += math.copysign(abs(real), d)
+        return real
+
+    def strafe(self, dist):
+        d = super().strafe(dist)
+        self._cal_lat += d
+        return d
+
+    @staticmethod
+    def _cot(c):
+        c = abs(c)
+        return 1.0 / math.tan(math.radians(c)) if BOOK_C_RANGE[0] <= c <= BOOK_C_RANGE[1] else 0.0
+
+    def _shift(self, corr, h_deg):
+        corr = max(-BOOK_MAX, min(BOOK_MAX, corr))
+        h = math.radians(h_deg)
+        self.pose[0] += corr * math.cos(h)
+        self.pose[1] += corr * math.sin(h)
+        return corr
+
+    def book_cal(self, res, c=None):
+        """Dec 13: a calibration block is closed-loop on the end wall, so its net move along the heading is
+        known from the probe gaps. Odometry got it wrong by 50-300 mm per block in lap 1 (backward steps
+        over-counted ~40 %), which made every wall short. Move the dead-reckoned pose by the difference."""
+        b = res.get('book') if res else None
+        if not b:
+            return
+        want = b['corr_mm']
+        if res['side'] == 'R' and c is not None:        # rear wall = the old wall, at turn c to the heading
+            want += b['lat_mm'] * self._cot(c)
+        h = self._heading()
+        corr = self._shift(want, h)
+        if res['side'] == 'F':                         # the front wall's angle is known after the turn
+            self._pending_f = (b['lat_mm'], h)
+        self.log(ev='cal_booked', side=res['side'], probe=b['probe_mm'], odo_mm=b['odo_mm'], lat=b['lat_mm'],
+                 corr=round(corr, 1), clipped=int(corr != want))
+
     def concave(self, fgap):
         if self.cal is not None:
             print(f'  corner calibration, front leg: wall {self.widx}')
             res = self.cal.run('F')
+            self.book_cal(res)
             self.scales.setdefault(self.widx, {})['end'] = res
             if res['last_gap'] is not None:
                 fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
@@ -66,6 +115,12 @@ class ExpFollower(x9_loop.LoopFollower):
         ok = super().settle(kind, yaw_old, w)
         if self.corners:
             self.rlog.ev('corner', **self.corners[-1])
+            if self._pending_f is not None:            # front block on an oblique wall: -l * cot|c|
+                lat, h = self._pending_f
+                self._pending_f = None
+                extra = -lat * self._cot(self.corners[-1]['corner_deg'])
+                if abs(extra) > 0.5:
+                    self.log(ev='cal_booked_oblique', side='F', lat=lat, corr=round(self._shift(extra, h), 1))
         if not ok:
             return ok
         if self.closed:
@@ -73,6 +128,7 @@ class ExpFollower(x9_loop.LoopFollower):
         elif kind == 'concave' and self.cal is not None and not shallow:
             print(f'  corner calibration, rear leg: wall {self.widx}')
             res = self.cal.run('R')
+            self.book_cal(res, self.corners[-1]['corner_deg'] if self.corners else None)
             self.scales.setdefault(self.widx, {})['start'] = res
             g = self.reacquire()                # the calibration moved along the wall: find it again
             if g is None:

@@ -80,15 +80,20 @@ def merge(a, b, floor=0.02):
 
 
 class CornerCal:
-    def __init__(self, bot, walk, run=None, n=CAL_N, step=CAL_STEP, near=CAL_NEAR, ruler=None, between=None):
+    def __init__(self, bot, walk, run=None, n=CAL_N, step=CAL_STEP, near=CAL_NEAR, ruler=None, between=None,
+                 along=None, lat=None):
         """walk(dist): heading-holding walk, + forward, returns the real mm (estimate).
         run: RunLog (or None). ruler(label) -> mm or None: ask a person for the true gap (exp2).
         between(): called after every round trip (exp4: side probe, strafe back to the wall on the
-        left if the back-and-forth walking slipped away from it); True = it moved the robot."""
+        left if the back-and-forth walking slipped away from it); True = it moved the robot.
+        along(): the caller's dead-reckoned forward displacement (mm, signed) so far; each stop records it,
+        and the result's 'book' compares the block's net odometry with the probe-measured net move.
+        lat(): the caller's dead-reckoned sideways displacement (mm, + = left), for oblique end walls."""
         self.bot, self.walk, self.log = bot, walk, run
         self.between = between
         self.n, self.step, self.near = n, step, near
         self.ruler = ruler
+        self.along, self.lat = along, lat
         self.gains = probe_gain()
 
     def _ev(self, kind, **kw):
@@ -123,7 +128,9 @@ class CornerCal:
         rec = dict(label=label, contact=int(r['contact']), ext=round(r['ext'], 1),
                    gap=round(self.gap(side, r['ext']), 1) if r['contact'] else None,
                    odo=(f['odo_x'], f['odo_y'], f['odo_yaw']), imu_yaw=round(f['imu_yaw'], 2),
-                   frame=int(f['frame']) if 'frame' in f else None)
+                   frame=int(f['frame']) if 'frame' in f else None,
+                   along=round(self.along(), 1) if self.along is not None else None,
+                   lat=round(self.lat(), 1) if self.lat is not None else None)
         self.expect = rec['gap'] if r['contact'] else None
         if self.ruler is not None:
             rec['ruler'] = self.ruler(f'{side} {label}')
@@ -200,7 +207,8 @@ class CornerCal:
             (fwd if ux > 0 else back).append(s)
         F, B = summarize(fwd), summarize(back)
         last = next((x['gap'] for x in reversed(self.stops) if x['contact']), None)
-        res = dict(side=side, ok=ok and F['n'] > 0, why=why, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
+        book = self.book(side)
+        res = dict(side=side, ok=ok and F['n'] > 0, why=why, book=book, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
                    n_fwd=F['n'], dropped_fwd=F['dropped'], s_back=B['s'], sd_back=B['sd'], n_back=B['n'],
                    pairs=pairs, last_gap=last, n_stops=len(self.stops), gains=self.gains[
                        'front' if side == 'F' else 'rear'])
@@ -210,6 +218,23 @@ class CornerCal:
                   + (f", backward s = {B['s']:.3f} ({B['n']})" if B['s'] is not None else ''))
         self._ev('cal_result', **{k: v for k, v in res.items()})
         return res
+
+    def book(self, side):
+        """Net forward move of this block from the first to the last stop that touched the end wall:
+        measured by the probe (the gap change) and by the caller's odometry (along()). Lap 1 (Dec 12):
+        odometry over-counted the backward steps by ~40 %, so a calibration block moved the dead-reckoned
+        pose 50-300 mm the wrong way. The caller replaces odometry with the probe value (corr_mm)."""
+        hit = [x for x in self.stops if x['contact'] and x.get('along') is not None]
+        if len(hit) < 2:
+            return None
+        a, b = hit[0], hit[-1]
+        probe = (a['gap'] - b['gap']) if side == 'F' else (b['gap'] - a['gap'])   # + = forward
+        odo = b['along'] - a['along']
+        lat = (b['lat'] - a['lat']) if a.get('lat') is not None and b.get('lat') is not None else 0.0
+        # probe_mm assumes an end wall square to the heading. On an oblique one (corner turn c) a sideways
+        # move l changes the gap too: front gap by -l*cot|c|, rear gap by -l*cot|c| (the caller corrects).
+        return dict(probe_mm=round(probe, 1), odo_mm=round(odo, 1), corr_mm=round(probe - odo, 1),
+                    lat_mm=round(lat, 1), n=len(hit))
 
     def run(self, side):
         """Calibrate on the wall ahead (side 'F') or behind (side 'R'). Returns the result dict."""

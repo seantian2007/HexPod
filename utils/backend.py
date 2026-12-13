@@ -33,6 +33,7 @@ Ablations (each is a full solve):
   no_closure   walls after the closing corner get their own variables
   slope_only   no corner calibration, no closure
   fixed_scale  every s_w held at ODO_SCALE (the pre-Nov-29 model), closure on
+  old_odo      as before Dec 13: calibration moves and backward walks from odometry with s_w (no CALMOVE / SBACK)
 Map = wall lines -> corners (consecutive walls intersected) -> wall lengths and turns, compared
 with the tape (x9_close conventions), with 1-sigma length errors from the covariance (Lambda^-1)
 and NEES = mean (error / sigma)^2 over the walls (about 1 if the sigmas are honest).
@@ -55,6 +56,7 @@ ABLATIONS = {
     'no_closure': dict(cal=True, slope=True, closure=False, fixed=False),
     'slope_only': dict(cal=False, slope=True, closure=False, fixed=False),
     'fixed_scale': dict(cal=False, slope=False, closure=True, fixed=True),
+    'old_odo': dict(cal=True, slope=True, closure=True, fixed=False, CALMOVE=False, SBACK=False),
 }
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
@@ -199,7 +201,29 @@ class Graph:
         return np.linalg.pinv(H + 1e-12 * np.eye(len(H)))
 
 
+ENV = os.environ
+# Dec 13 options (on by default; env BE_<NAME>=0/1 overrides, an ablation can set them too):
+#   CALMOVE      calibration blocks: the motion between two calibration stops is the probe-measured
+#                change of the end-wall gap (a displacement factor), not odometry. Lap 1 replay: odometry
+#                over-counted every backward step by ~40 % (s_back 0.57-0.84 vs forward ~1.06).
+#   SBACK        one backward walk scale s_back (prior SBACK0 0.75 +- 0.3) instead of the wall's s_w
+#   GPARSE       side-G front probes (L-shaped, a86f986) as front contacts on the next wall
+#   TURN_FILTER  drop contacts taken during a turn except the last KEEP_LAST (the accepted A/P + L)
+#   STRAFE       strafe scales as variables (off: STRAFE_SCALE_L/_R)
+OPT_DEFAULTS = dict(CALMOVE=True, SBACK=True, GPARSE=True, TURN_FILTER=True, STRAFE=False)
+_ABL = {}
+
+
+def flag(k):
+    if k in _ABL:
+        return bool(_ABL[k])
+    if 'BE_' + k in ENV:
+        return ENV['BE_' + k] not in ('0', '')
+    return OPT_DEFAULTS.get(k, False)
+
 def build(cfg, evs, F, fmap, abl, verbose=False):
+    _ABL.clear()
+    _ABL.update({k: v for k, v in abl.items() if k.isupper()})
     fr = Frames(F)
     rc = cfg.get('robot', {})
     side_y = cfg.get('x9', {}).get('SIDE_Y', 260.4)
@@ -242,6 +266,18 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             g = (e['ext'] - p_off) / p_slope
             x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
             contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=(x, side_y + g), sig=SIG_SIDE, side=s))
+        elif s == 'G' and flag('GPARSE'):
+            nxt = probes[i + 1] if i + 1 < len(probes) else None
+            if nxt and nxt['side'] == 'G' and not nxt.get('cal') and nxt.get('reach') == e.get('reach'):
+                skip.add(i + 1)
+                if nxt['contact']:
+                    fwd = nxt.get('reach') or 75.0
+                    ext = nxt['ext']
+                    if ext > fwd + 1.0:
+                        f = (l1x + fwd, l1y + max(0.0, ext - fwd - 13.0))
+                    else:
+                        f = (l1x + (ext - fb) / fa, l1y)
+                    contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=f, sig=8.0, side='G'))
         elif s == 'F':
             nxt = probes[i + 1] if i + 1 < len(probes) else None
             if nxt and nxt['side'] == 'F' and not nxt.get('cal'):
@@ -250,6 +286,29 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
                     g = (nxt['ext'] - fb) / fa
                     contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=(l1x + g, l1y),
                                          sig=SIG_FRONT, side='F'))
+    if flag('CALMOVE'):
+        for e in evs:
+            if e.get('ev') != 'cal_stop' or not e.get('contact') or e.get('frame_') is None or e.get('gap') is None:
+                continue
+            if e['side'] == 'F':
+                contacts.append(dict(frame=e['frame_'], wall=wmap(e['wall'] + 1), f=(l1x + e['gap'], l1y),
+                                     sig=SIG_FRONT, side='CF', cw=e['wall']))
+            elif e['side'] == 'R':
+                contacts.append(dict(frame=e['frame_'], wall=wmap(e['wall'] - 1), f=(-l1x - e['gap'], l1y),
+                                     sig=SIG_FRONT, side='CR', cw=e['wall']))
+    if flag('TURN_FILTER'):
+        win = []
+        tsf = [e for e in evs if e.get('ev') in ('turn_start', 'corner')]
+        st = None
+        for e in tsf:
+            if e['ev'] == 'turn_start': st = e['frame']
+            elif st is not None and e.get('frame') is not None: win.append((st, e['frame'])); st = None
+        keep = int(os.environ.get('KEEP_LAST', '3'))
+        drop = set()
+        for a, b in win:
+            inside = [c for c in contacts if a <= c['frame'] <= b]
+            for c in inside[:-keep] if keep else inside: drop.add(id(c))
+        contacts = [c for c in contacts if id(c) not in drop]
     contacts.sort(key=lambda c: c['frame'])
     if len(contacts) < 3:
         raise SystemExit('fewer than 3 usable contacts in this log')
@@ -268,11 +327,13 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
         stops.append(dict(row=r, frame=c['frame'], contacts=[c]))
 
     # ---- motion between consecutive stops
+    corner_at = {e['wall']: e['corner_deg'] for e in evs if e.get('ev') == 'corner' and 'wall' in e}
     segs = []
     for a_, b_ in zip(stops, stops[1:]):
         ia, ib = a_['row'], b_['row']
         u = {}                               # wall -> [fwd x, fwd y, |fwd|, |back|]
         strafe = np.zeros(2)
+        strL = np.zeros(2); strR = np.zeros(2)
         lat_tot = 0.0
         y0 = fr.yaw[ia]
         turn_max = 0.0
@@ -287,17 +348,37 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             walking = abs(F['vx'][t]) > 1e-3 or abs(bx) > abs(by)
             if abs(bx) > 1e-6 and walking:
                 w = wmap(wall_at(F['frame'][t]))
-                v = u.setdefault(w, [0.0, 0.0, 0.0, 0.0])
-                v[0] += c * bx
-                v[1] += s * bx
+                v = u.setdefault(w, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                if bx > 0 or not flag('SBACK'):
+                    v[0] += c * bx
+                    v[1] += s * bx
+                else:
+                    v[4] += c * bx
+                    v[5] += s * bx
                 v[2 if bx > 0 else 3] += abs(bx)
             elif abs(by) > 1e-6:
                 k = sl if by > 0 else sr
                 strafe += k * np.array([-s * by, c * by])
+                if by > 0: strL += np.array([-s * by, c * by])
+                else: strR += np.array([-s * by, c * by])
                 lat_tot += abs(by)
             turn_max = max(turn_max, abs(fr.yaw[t] - y0))
         dyaw = fr.yaw[ib] - fr.yaw[ia]
-        segs.append(dict(u=u, strafe=strafe, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0))
+        ov = None
+        def cg(st):
+            for c in st['contacts']:
+                if c['side'] == 'CF': return 'F', c['f'][0] - l1x, c['cw']
+                if c['side'] == 'CR': return 'R', -c['f'][0] - l1x, c['cw']
+            return None
+        ga, gb = cg(a_), cg(b_)
+        if ga and gb and ga[0] == gb[0] and abs(dyaw) < 5:
+            # forward move from the end-wall gap; on an oblique end wall (corner turn c) a sideways move l
+            # (strafes in this segment, + = left) also changes the gap by -l*cot|c| (front and rear alike)
+            c_ = corner_at.get(ga[2] + 1 if ga[0] == 'F' else ga[2])
+            cot = 1.0 / math.tan(math.radians(abs(c_))) if c_ is not None and 35 <= abs(c_) <= 150 else 0.0
+            lat = float(strafe[1])
+            ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
+        segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov))
 
     # ---- wall slopes from the follower's walk rows
     slopes = {}
@@ -308,12 +389,16 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
     # ---- variables
     G = Graph()
     P = [G.var(3, 1e-3) for _ in stops]           # px, py (mm), psi (rad)
-    walls = sorted({c['wall'] for c in contacts})
+    walls = sorted({c['wall'] for c in contacts if c['side'] not in ('CF', 'CR')})
     scale_walls = sorted({w for sg in segs for w in sg['u']} | set(walls))
     WL = {w: G.var(2, 1e-6) for w in walls}       # alpha (rad), d (mm): eps per var below
     for w in walls:
         G.eps[WL[w][1]] = 1e-3
     S = {w: G.var(1, 1e-6)[0] for w in scale_walls}
+    SB = G.var(1, 1e-6)[0]
+    SL_, SR_ = G.var(1, 1e-6)[0], G.var(1, 1e-6)[0]
+    sback0 = float(ENV.get('SBACK_FIX', ENV.get('SBACK0', '0.75')))
+    sl0, sr0 = (float(ENV.get('SL_FIX', sl)), float(ENV.get('SR_FIX', sr)))
 
     # ---- initial values: dead reckoning with the prior scales
     x0 = np.zeros(G.n)
@@ -322,18 +407,31 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
         th = np.mean(slopes[w]) if slopes.get(w) else 0.0
         s0[w] = odo_fixed if abl['fixed'] else sm['A'] + sm['B'] * th
         x0[S[w]] = s0[w]
+    x0[SB], x0[SL_], x0[SR_] = sback0, sl0, sr0
     p = np.zeros(2)
     psi = math.radians(fr.yaw[stops[0]['row']])
     for k, st in enumerate(stops):
         x0[P[k]] = [p[0], p[1], psi]
         if k < len(segs):
             sg = segs[k]
-            loc = sum((s0[w] * np.array(v[:2]) for w, v in sg['u'].items()), np.zeros(2)) + sg['strafe']
+            loc = sum((s0[w] * np.array(v[:2]) + sback0 * np.array(v[4:6]) for w, v in sg['u'].items()), np.zeros(2))
+            loc = loc + (sl0 * sg['strL'] + sr0 * sg['strR'] if flag('STRAFE') else sg['strafe'])
+            if flag('CALMOVE'):
+                def cg(st):
+                    for c in st['contacts']:
+                        if c['side'] == 'CF': return 'F', c['f'][0] - l1x
+                        if c['side'] == 'CR': return 'R', -c['f'][0] - l1x
+                    return None
+                ga, gb = cg(stops[k]), cg(stops[k + 1])
+                if ga and gb and ga[0] == gb[0] and abs(sg['dyaw']) < 5:
+                    dx = (ga[1] - gb[1]) if ga[0] == 'F' else (gb[1] - ga[1])
+                    loc = np.array([dx, loc[1]])
             p = p + rot(psi) @ loc
             psi = psi + math.radians(sg['dyaw'])
     fm_walls = {w['n']: w for w in (fmap.get('walls') or [])}
     for w in walls:
-        cs = [(k, c) for k, st in enumerate(stops) for c in st['contacts'] if c['wall'] == w]
+        cs = [(k, c) for k, st in enumerate(stops) for c in st['contacts']
+              if c['wall'] == w and c['side'] not in ('CF', 'CR')]
         yaw = None
         for raw_w, fw in fm_walls.items():
             if wmap(raw_w) == w and fw.get('yaw') is not None:
@@ -356,8 +454,11 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
     G.add(st0, lambda v, psi0=psi0: np.array([v[0], v[1], 10 * wrap(v[2] - psi0)]), [1.0, 1.0, 10 * 1e-3], 'anchor')
     for k, sg in enumerate(segs):
         ws = sorted(sg['u'])
-        idx = P[k] + P[k + 1] + [S[w] for w in ws]
+        idx = P[k] + P[k + 1] + [S[w] for w in ws] + [SB, SL_, SR_]
         U = [np.array(sg['u'][w][:2]) for w in ws]
+        UB = sum((np.array(sg['u'][w][4:6]) for w in ws), np.zeros(2))
+        stL, stR = sg['strL'], sg['strR']
+        use_str = flag('STRAFE')
         fwd = sum(sg['u'][w][2] for w in ws)
         back = sum(sg['u'][w][3] for w in ws)
         sx = SIG_ODO_MIN + SIG_ODO_ALONG * fwd + SIG_ODO_BACK * back + SIG_STRAFE * sg['lat'] * 0.5
@@ -367,9 +468,12 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             sx, sy = math.hypot(sx, SIG_TURN_SHIFT), math.hypot(sy, SIG_TURN_SHIFT)
         strafe = sg['strafe']
 
-        def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw):
+        kk = float(ENV.get('SIGK', '1'))
+        sx, sy = sx * kk, sy * kk
+        def odo(v, U=U, n=len(ws), strafe=strafe, turned=turned, dyaw=dyaw, UB=UB, stL=stL, stR=stR, use_str=use_str):
             pa, psa, pb, psb = v[0:2], v[2], v[3:5], v[5]
-            pred = strafe.copy()
+            pred = (v[6 + n + 1] * stL + v[6 + n + 2] * stR) if use_str else strafe.copy()
+            pred = pred + v[6 + n] * UB
             for j in range(n):
                 pred = pred + v[6 + j] * U[j]
             if turned and dyaw < 0:               # right turn: the body centre shifts (x3_odo)
@@ -378,7 +482,14 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
                 # is, so the two cancel when the shift is as calibrated
                 pred = pred + np.array(shift_r) * k_
             return rot(psa).T @ (pb - pa) - pred
-        G.add(idx, odo, [sx, sy], 'odo')
+        if flag('CALMOVE') and sg['ov'] is not None:
+            def odo2(v, dx=sg['ov'], odo=odo):
+                r = odo(v)
+                pa, psa, pb = v[0:2], v[2], v[3:5]
+                return np.array([(rot(psa).T @ (pb - pa))[0] - dx, r[1]])
+            G.add(idx, odo2, [4.0, sy], 'odo')
+        else:
+            G.add(idx, odo, [sx, sy], 'odo')
         sgy = math.radians(SIG_GYRO + 0.01 * abs(dyaw))
         G.add([P[k][2], P[k + 1][2]], lambda v, d=math.radians(dyaw): wrap(v[1] - v[0] - d), sgy, 'gyro')
     for k, st in enumerate(stops):
@@ -388,8 +499,19 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
             def con(v, f=f):
                 q = v[0:2] + rot(v[2]) @ f
                 return math.cos(v[3]) * q[0] + math.sin(v[3]) * q[1] - v[4]
+            if c['side'] in ('CF', 'CR'):          # calibration stops: displacement only, not line contacts
+                continue
             G.add(P[k] + WL[c['wall']], con, c['sig'], 'contact')
     n_slope = n_cal = 0
+    if 'SBACK_FIX' in ENV or not flag('SBACK'):
+        G.add([SB], lambda v, s=sback0: v[0] - s, 1e-4, 'fixed')
+    else:
+        G.add([SB], lambda v, s=sback0: v[0] - s, float(ENV.get('SBACK_SIG', '0.3')), 'sback')
+    for var, s0_, fixk in ((SL_, sl0, 'SL_FIX'), (SR_, sr0, 'SR_FIX')):
+        if fixk in ENV or not flag('STRAFE'):
+            G.add([var], lambda v, s=s0_: v[0] - s, 1e-4, 'fixed')
+        else:
+            G.add([var], lambda v, s=s0_: v[0] - s, 0.4, 'strafe')
     for w in scale_walls:
         if abl['fixed']:
             G.add([S[w]], lambda v, s=odo_fixed: v[0] - s, 1e-4, 'fixed')
@@ -411,7 +533,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False):
     info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
-    return G, x0, dict(P=P, WL=WL, S=S, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls), info
+    return G, x0, dict(P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls), info
 
 
 # ---------------------------------------------------------------- map from the solution
