@@ -120,6 +120,17 @@ SHALLOW_R = -15.0       # mm innovation (sim: -12 fired on plain walls)
 SHALLOW_SIDE_MIN = 10.0 # deg: the L + A angle must close in at least this much
 EKF_CHECK_OK = 10.0     # deg: a check that found the heading right lets the slip grow this much more first
 CLOSE_MIN, CLOSE_FRAC = 400.0, 0.15   # mm: the closing corner must be this near corner 1 (dead reckoning)
+# Dec 15 (laps 4 + 7): the gyro heading drifts against the walls, +0.7 / +1.2 deg/min (the wall direction
+# imu_yaw + A/P angle rises on every wall). Every A/P within DRIFT_AP_MAX of parallel gives one
+# reading of its wall's direction; a least-squares fit (one constant per wall + one shared rate) gives
+# the drift rate, used for the loop-closure heading. (Correcting each corner angle with it helped
+# lap 7, turn rms 7.6 -> 5.1, but hurt lap 4, 3.8 -> 7.5: the in-wall heading checks already fold part of
+# the drift into corner_deg, so the corner angles are left alone.)
+DRIFT_AP_MAX = 20.0     # deg: A/P angles beyond this (mid-turn readings) are not used
+DRIFT_MIN_WALLS = 2     # walls with >= 2 readings needed before the rate is used
+DRIFT_MAX = 3.0         # deg/min: a fitted rate beyond this is not trusted
+LOOP_GYRO_TOL = 45.0    # deg: drift-corrected heading change since wall 1 within 360 +- this = one turn
+CLOSE_FRAC_GYRO = 0.30  # closing corner within this fraction of the perimeter, when the gyro test passed
 
 
 class LoopFollower(x8.Follower):
@@ -137,6 +148,8 @@ class LoopFollower(x8.Follower):
         self._n_check = EKF_N_CHECK
         self._shallow = False            # the corner being settled was found as a shallow one (no calibration)
         self._ignore_left = False        # this wall's ahead-left wall is a steep corner: wait for a straight hit
+        self._wid = 0                    # wall index, +1 at every mark() (= the run log's wall)
+        self._apy = []                   # (t min, wall index, wall direction in the gyro frame) per A/P
         orig = bot.wall_angle
 
         def wall_angle(*args, **kw):             # every A/P that worked -> two wall points
@@ -153,6 +166,8 @@ class LoopFollower(x8.Follower):
                 break
             if self.walls:
                 self.ap_points(w)
+            if abs(w['deg']) <= DRIFT_AP_MAX:
+                self._apy.append((self._tmin(), self._wid, self.bot.yaw() + w['deg']))
             self.last_w = w
             return w
         bot.wall_angle = wall_angle
@@ -472,6 +487,52 @@ class LoopFollower(x8.Follower):
 
     def mark(self):
         self._mark = len(self.cur['pts'])
+        self._wid += 1
+
+    def _tmin(self):
+        """Robot time in minutes from the frame counter (50 Hz; the sim runs faster than the wall clock)."""
+        try:
+            return float(self.bot._frame()['frame']) * 0.02 / 60.0
+        except Exception:
+            return time.monotonic() / 60.0
+
+    def gyro_drift(self):
+        """Gyro heading drift (deg/min) from the A/P wall directions: one constant per wall + one rate,
+        least squares over the walls with >= 2 readings. 0.0 until DRIFT_MIN_WALLS such walls."""
+        n = {}
+        for _, w, _y in self._apy:
+            n[w] = n.get(w, 0) + 1
+        walls = sorted(w for w, k in n.items() if k >= 2)
+        if len(walls) < DRIFT_MIN_WALLS:
+            return 0.0
+        obs = [o for o in self._apy if o[1] in walls]
+        wi = {w: i for i, w in enumerate(walls)}
+        m = len(walls) + 1
+        # normal equations of y = c_wall + r * t
+        A = [[0.0] * m for _ in range(m)]
+        b = [0.0] * m
+        for t, w, y in obs:
+            row = [0.0] * m
+            row[wi[w]] = 1.0
+            row[-1] = t
+            for i in range(m):
+                b[i] += row[i] * y
+                for j in range(m):
+                    A[i][j] += row[i] * row[j]
+        try:
+            sol = _solve(A, b)
+        except ZeroDivisionError:
+            return 0.0
+        r = sol[-1]
+        return r if abs(r) <= DRIFT_MAX else 0.0
+
+    def wall_dir(self, wid):
+        """Drift-corrected direction of wall `wid` (gyro frame at t = 0), or None without an A/P on it."""
+        obs = [(t, y) for t, w, y in self._apy if w == wid]
+        if not obs:
+            return None
+        r = self.gyro_drift()
+        return sum(y - r * t for t, y in obs) / len(obs)
 
     def loop_closed(self):
         if len(self.corners) < 3:
@@ -484,12 +545,23 @@ class LoopFollower(x8.Follower):
         near = None
         if c1['x'] is not None and cn['x'] is not None:
             near = math.dist((c1['x'], c1['y']), (cn['x'], cn['y']))
-        ok_turn = abs(abs(total) - 360.0) <= LOOP_TOL
+        ok_sum = abs(abs(total) - 360.0) <= LOOP_TOL
+        # Sean, Dec 15: also the gyro heading itself (drift-corrected), this wall vs wall 1
+        h1, hn = self.wall_dir(1), self.wall_dir(self._wid)
+        if hn is None and h1 is not None:
+            hn = self.bot.yaw() - self.gyro_drift() * self._tmin()
+        gyro = (hn - h1) if (h1 is not None and hn is not None) else None
+        ok_gyro = gyro is not None and abs(abs(gyro) - 360.0) <= LOOP_GYRO_TOL and gyro * total > 0
+        ok_turn = ok_sum or ok_gyro
         ok_type = cn['kind'] == c1['kind'] and abs(cn['corner_deg'] - c1['corner_deg']) <= MATCH_DEG
-        ok_pos = near is not None and near <= max(CLOSE_MIN, CLOSE_FRAC * per)
-        if ok_turn or (near is not None and near < CLOSE_MIN):
+        # the dead-reckoned corners drift with the gyro too (lap 7: the right corner was 192 cm from
+        # corner 1, 0.24 of the perimeter): a drift-corrected 360 lets the position check be looser
+        frac = CLOSE_FRAC_GYRO if ok_gyro else CLOSE_FRAC
+        ok_pos = near is not None and near <= max(CLOSE_MIN, frac * per)
+        if ok_turn or (near is not None and near < CLOSE_MIN) or gyro is not None:
             self.log(ev='loop_check', total=round(total, 1), near=round(near) if near is not None else None,
-                     per=round(per), ok_turn=int(ok_turn), ok_type=int(ok_type), ok_pos=int(ok_pos))
+                     per=round(per), ok_turn=int(ok_turn), ok_type=int(ok_type), ok_pos=int(ok_pos),
+                     gyro=round(gyro, 1) if gyro is not None else None, drift=round(self.gyro_drift(), 3))
         if ok_turn and ok_type and ok_pos:
             self.closed = True
             self.kind = 'ROOM' if total < 0 else 'ISLAND'
@@ -865,6 +937,26 @@ def report(m):
         print(f'{i + 1:>5} {L[i] / 10:7.1f} {res["L"][i] / 10:8.1f} {t[i]:+7.1f} {res["a"][i]:+7.1f}  {hs}')
 
 
+def _solve(A, b):
+    """Gaussian elimination with partial pivoting (small dense systems, no numpy on the robot PC path)."""
+    n = len(b)
+    M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[p][c]) < 1e-12:
+            raise ZeroDivisionError
+        M[c], M[p] = M[p], M[c]
+        for r in range(c + 1, n):
+            f = M[r][c] / M[c][c]
+            for k in range(c, n + 1):
+                M[r][k] -= f * M[c][k]
+    x = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        x[r] = (M[r][n] - sum(M[r][k] * x[k] for k in range(r + 1, n))) / M[r][r]
+    return x
+
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--step', type=float, default=x8.FRONT_SAFE)
@@ -932,3 +1024,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
