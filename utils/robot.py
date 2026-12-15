@@ -25,14 +25,16 @@ from walk_test import get_ready, GAITS
 RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms without one)
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
-ODO_SCALE = 0.955          # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
+ODO_SCALE = 1.0  # Dec 15 no-prior (Sean): no calibration before a run; was 0.955
+ODO_SCALE_X3 = 0.955       # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
                            # 0.952, with the X8 probes in between 0.96 (was 0.85: X3, hot-glue toes)
                            # Since 2026-11-29 only the fallback / --odo fixed value: walk() uses odo_scale().
 # 2026-11-29 (X8 logs, x9prep): the walk scale follows the floor SLOPE along the walking direction,
 # read from the standing accelerometer. Ruler tests: open floor ~0.45 deg uphill -> 0.94-0.96,
 # X8 wall B ~0.8 deg downhill -> 1.15-1.18. Fit: scale = SCALE_S0 + SCALE_K * downhill_deg.
 # Out of sample (map wall lengths, 2 runs x walls B/C/D): rms error 16% (0.955) -> 11% (this).
-ODO_MODE = 'slope'         # 'slope' = odo_scale() from the floor slope, 'fixed' = ODO_SCALE always
+ODO_MODE = 'fixed'         # Dec 15 no-prior: no slope model (exp1 fit) -> raw odometry, scale 1.0.
+                           # 'slope' = odo_scale() from the floor slope, 'fixed' = ODO_SCALE always
 SCALE_S0 = 1.03            # scale on a level floor
 SCALE_K = 0.16             # scale per deg downhill (uphill = negative deg)
 SCALE_RANGE = (0.90, 1.25) # never outside this (the fit covers -0.5 .. +0.9 deg)
@@ -44,7 +46,7 @@ TILT_N = 100               # standing frames kept for the slope (2 s at 50 Hz), 
 GRAVITY = 9.81
 # x3_odo turn 2026-11-28: an in-place 90 deg turn also MOVES the body centre. mm per 90 deg, in the
 # frame BEFORE the turn (x forward, y left). Right turn: 2 trials, (-30,-55) and (-45,-45).
-TURN_SHIFT_R = (-37.5, -50.0)
+TURN_SHIFT_R = (0.0, 0.0)  # Dec 15 no-prior (Sean): no calibration before a run; x3_odo value was (-37.5, -50.0)
 TURN_SHIFT_L = (0.0, 0.0)         # left turn: 3 trials (20,50) (-25,-40) (-30,20): no consistent shift,
                                   # mean (-12,+10) is inside the scatter -> not compensated
 TURN_COMP_MIN = 45.0              # only turns at least this big are compensated (corners, not heading trims)
@@ -53,14 +55,17 @@ TURN_COMP_MIN = 45.0              # only turns at least this big are compensated
 # slip), 1-4x what was asked (X8 runs 2-4) -> small commands, and x8 only moves right when too close.
 # x3_odo 2026-11-28, rubber toes, 5 x strafe(30): LEFT 0.584/0.606/0.607, RIGHT 0.848/0.907/0.741
 # (right measured with 15 mm commands; short right moves were nonlinear before, recheck if it overshoots)
-STRAFE_SCALE_L = 0.77     # was 0.60 (Dec 13: lap 1 keep_gap strafes moved ~1.3x the estimate; back end 0.72-0.81)
-STRAFE_SCALE_R = 0.92     # was 0.83 (Dec 13: back end estimate 0.86-0.97 on lap 1)
+STRAFE_SCALE_L = 1.0  # Dec 15 no-prior (Sean): no calibration before a run; was 0.77
+STRAFE_SCALE_L_X8 = 0.77  # was 0.60 (Dec 13: lap 1 keep_gap strafes moved ~1.3x the estimate; back end 0.72-0.81)
+STRAFE_SCALE_R = 1.0  # Dec 15 no-prior (Sean): no calibration before a run; was 0.92
+STRAFE_SCALE_R_X8 = 0.92  # was 0.83 (Dec 13: back end estimate 0.86-0.97 on lap 1)
 PROBE_OFFSET = 20.0        # X5: ext = PROBE_SLOPE * gap + PROBE_OFFSET (mm), recalibrate in X5c
-PROBE_SLOPE = 0.89
+PROBE_SLOPE = 1.0          # Dec 15 no-prior: the toe moves 1 mm per mm commanded (geometry); X5 fit was 0.89
 PROBE_REPLY_S = 30.0      # wait this long for a probe's result line (high probes take ~15 s)
 PROBE_RETRIES = 2         # X9 2026-11-29: a result line lost over WiFi -> probe again, up to this often
 PROBE_DX = 60.0           # firmware PROBE_DX: probes A / P touch the wall 2*PROBE_DX apart along x
-ANGLE_ZERO = 0.3          # wall_angle() reading with the robot truly parallel (deg), subtract it
+ANGLE_ZERO = 0.0          # Dec 15 no-prior; was 0.3 (measured)
+ANGLE_ZERO_MEAS = 0.3          # wall_angle() reading with the robot truly parallel (deg), subtract it
                           # X6: -0.5; ap_cal 2026-11-28 (apcal_213728, 3 placements x 4): +0.3, std 1.5
 ANGLE_ZERO_OLD = -0.5
 AP_CHECK_DEG = 4.0        # wall_angle(): a bigger angle is measured again before anyone turns on it
@@ -142,7 +147,8 @@ def can_reach(lift, last_ext):
 IMU_READY_S = 20.0        # ready(): wait this long for the first imu_yaw (was 6)
 SWEEP_X0 = 20.0           # X8 sweep (side S) starts this far forward of L2's standing spot (= firmware)
 SWEEP_MAX = 130.0         # longest sweep: to x = -110
-SWEEP_BIAS = 9.5          # X8 sweep calibration 2026-11-28 (4 rounds, true 0/20/55/70 mm): ext - 20 read
+SWEEP_BIAS = 0.0          # Dec 15 no-prior; was 9.5 (X8 sweep calibration)
+SWEEP_BIAS_X8 = 9.5          # X8 sweep calibration 2026-11-28 (4 rounds, true 0/20/55/70 mm): ext - 20 read
                           # +26/+9/+2/+10 mm too far (median 9.5): contact is felt a bit after the toe meets the end
 FAST_V = 40.0             # X8: mm/s for the far part of a probe (firmware allows up to 40)
 

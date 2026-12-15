@@ -727,7 +727,7 @@ def main():
     ap.add_argument('--ctrl', choices=['ekf', 'old'], default='ekf',
                     help='lateral control: ekf = merged gap + slip filter (2026-11-29), old = X8 keep_gap + check_trend')
     ap.add_argument('--gate', type=float, default=EKF_GATE, help='ekf: wall end when the gap is this many sigma above the prediction')
-    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope', help='walk scale: floor slope (default) or ODO_SCALE')
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='fixed', help='walk scale: floor slope (default) or ODO_SCALE')
     add_link_args(ap)
     a = ap.parse_args()
     if a.step > FRONT_SAFE:

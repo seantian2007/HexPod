@@ -46,9 +46,15 @@ def slope_model():
     return dict(A=robot.SCALE_S0, B=robot.SCALE_K, sigma=SLOPE_SIGMA_DEFAULT, source='utils/robot.py')
 
 
+NO_PRIOR = True   # Dec 15 (Sean): no calibration before a run. No slope model, probe slopes = 1 (geometry).
+NO_PRIOR_MODEL = dict(A=1.0, B=0.0, sigma=0.30, source='none: no prior calibration (Dec 15), raw odometry')
+
+
 def apply_slope_model():
     """Make Robot.odo_scale() use the calibrated A, B (and the IMU tilt offset measured with them).
-    Returns the model used."""
+    Returns the model used. NO_PRIOR: none (raw odometry, a weak prior around 1 for the back end)."""
+    if NO_PRIOR:
+        return dict(NO_PRIOR_MODEL)
     m = slope_model()
     robot.SCALE_S0, robot.SCALE_K = m['A'], m['B']
     raw = load('slope_model.json') or {}
@@ -75,4 +81,8 @@ def probe_gain():
     # the L3 line (0.62) that lap 2 used made every R3 gap ~2x too big. Fit it: exp2_corner_cal.py rear --rear-probe B --ruler
     out['rear_r3'] = (dict(a=g['rear_r3']['a'], b=g['rear_r3']['b']) if g.get('rear_r3')
                       else dict(a=R3_PROVISIONAL_A, b=out['rear']['b'], provisional=True))
+    if NO_PRIOR:   # keep each line's offset (where gap 0 is), drop the fitted slope: 1 mm of toe per mm
+        for k in ('front', 'rear', 'rear_r3'):
+            out[k] = dict(a=1.0, b=out[k]['b'])
+        out['source'] += '; slopes set to 1 (no prior calibration, Dec 15)'
     return out

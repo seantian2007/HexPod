@@ -975,7 +975,7 @@ def main():
     ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
     ap.add_argument('--max-steps', type=int, default=400)
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
-    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='fixed')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
     ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='ripple',
                     help='walking gait (default ripple: no per-call start/stop surge)')

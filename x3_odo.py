@@ -126,7 +126,7 @@ def main():
     ap.add_argument('--comp', action='store_true', help='turn: apply the TURN_SHIFT compensation (check it is ~0)')
     ap.add_argument('--x8', action='store_true', help='steps: probe F before every step and L every 2nd, as x8_follow')
     ap.add_argument('--drift', type=float, default=None, help='walk drift_deg (default: robot.DRIFT_DEG, as in X8)')
-    ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope',
+    ap.add_argument('--odo', choices=['slope', 'fixed'], default='fixed',
                     help='walk scale: from the floor slope (default) or ODO_SCALE')
     ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='ripple',
                     help='walking gait (Dec 15: ripple to test the per-call start/stop surge)')
