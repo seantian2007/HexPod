@@ -96,12 +96,14 @@ EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a headi
 # stopping once parallel to the new wall, instead of a coarse -90 first (22 deg H->I would be over-turned 68).
 TURN_STEP = 30.0        # deg per step
 TURN_MAX = 135.0        # deg: give up stepping (fall back to the settle search) past this much
-TURN_ITERS = 9
+TURN_ITERS = 11       # Dec 14: +2 for the turn back to the best reading
+TURN_LINE_CORNER = 60.0  # deg: the L check (A and P on one wall) only for corners under this
 TURN_OK = 4.0           # deg: the stepped turn stops when the A/P is this close to parallel ...
 TURN_LINE = 6.0         # mm: ... and an L probe (x = 0) lies on the A-P line within this: A and P on ONE wall.
                         # Sim Dec 13: after the first 30 deg step at a 45 deg corner A touched the new wall and
                         # P the old one, reading -7 deg (looked parallel) -> corner 36 instead of 45.
 TURN_MIXED_STEP = 10.0  # deg further right when A and P were on two walls (still under-turned)
+
 SHALLOW_TURN_MAX = 60.0 # deg: a shallow corner's stepped turn gives up past this
 # Shallow concave corners: the L-path front probe (side G) touches a wall ahead-LEFT. A second G probe
 # with the bend G_FWD2 (30 mm further back) gives a second point; the two give the new wall's direction.
@@ -523,10 +525,22 @@ class LoopFollower(x8.Follower):
         """Concave corner turn (Dec 13): turn `first`, then A/P after every step of at most TURN_STEP.
         A reading that still matches the OLD wall (corner under CORNER_RANGE[0]) or a miss -> one more
         step right; a reading of the new wall -> turn by it (at most TURN_STEP) until parallel (A/P within
-        AP_CONFIRM). Returns that last A/P as dict(deg, gap), or None (then settle searches as before)."""
+        AP_CONFIRM). Returns that last A/P as dict(deg, gap), or None (then settle searches as before).
+        Dec 14 lap 6: a correct parallel A/P (-91.3 deg) was vetoed because L read 23 mm deeper (a notch in
+        the wall), the turn went on, overturned, and the misses were taken for "not round yet" (-162 deg).
+        Now: a miss after a parallel A/P that L vetoed turns BACK to that reading instead of further on; there, or at any corner >= TURN_LINE_CORNER, a parallel A/P is accepted even if L disagrees
+        (turn_accept_l_disagree); a blind
+        step is checked against max_turn before turning."""
         step = first
+        best = None                              # (|deg|, turned, w) of the new-wall reading closest to parallel
+        returned = False
+        blind = False                            # the next step is a blind one (after a miss / old-wall reading)
         for i in range(TURN_ITERS):
             if step:
+                cur = x9_close.wrap(self.bot.yaw() - yaw_old)
+                if blind and step < 0 and abs(cur + step) > max_turn:
+                    break
+                blind = False
                 self.bot.turn(step)
             turned = x9_close.wrap(self.bot.yaw() - yaw_old)
             n0 = len(self.cur['pts'])
@@ -534,9 +548,16 @@ class LoopFollower(x8.Follower):
             if w is None:
                 del self.cur['pts'][n0:]
                 self.log(ev='turn_step', turned=round(turned, 1), angle=None)
+                if best is not None and best[0] <= TURN_OK and not returned:
+                    # had a parallel A/P (vetoed by L) and then overturned past the new wall: go back to it
+                    back = x9_close.wrap(best[1] + best[2]['deg'] - turned)
+                    self.log(ev='turn_back_to_best', to=round(best[1] + best[2]['deg'], 1), step=round(back, 1))
+                    returned = True
+                    step = back
+                    continue
                 if abs(turned) >= max_turn:
                     break
-                step = -TURN_STEP
+                step, blind = -TURN_STEP, True
                 continue
             corner = x9_close.wrap(turned + w['deg'])
             self.log(ev='turn_step', turned=round(turned, 1), angle=round(w['deg'], 1), corner=round(corner, 1),
@@ -545,8 +566,10 @@ class LoopFollower(x8.Follower):
                 del self.cur['pts'][n0:]
                 if abs(turned) >= max_turn:
                     break
-                step = -TURN_STEP
+                step, blind = -TURN_STEP, True
                 continue
+            if best is None or abs(w['deg']) < best[0]:
+                best = (abs(w['deg']), turned, w)
             if abs(w['deg']) <= TURN_OK:
                 lp = self.bot.probe('L')
                 mid = (w['gap_a'] + w['gap_p']) / 2
@@ -555,6 +578,13 @@ class LoopFollower(x8.Follower):
                          off=round(off, 1) if off is not None else None)
                 if off is not None and abs(off) <= TURN_LINE:
                     self._point(0.0, lp['gap'], 'L')
+                    return dict(deg=w['deg'], gap=mid)
+                if returned or abs(corner) >= TURN_LINE_CORNER:
+                    # A and P can only sit on two different walls at a shallow corner (both walls near the
+                    # heading); past TURN_LINE_CORNER a parallel A/P is the new wall and L alone disagrees
+                    # (laps 4 and 6: a notch under L at C->D) -> accept, and say so
+                    self.log(ev='turn_accept_l_disagree', off=round(off, 1) if off is not None else None,
+                             corner=round(corner, 1))
                     return dict(deg=w['deg'], gap=mid)
                 del self.cur['pts'][n0:]
                 step = -TURN_MIXED_STEP          # A and P on two walls: not round the corner yet
