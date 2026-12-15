@@ -91,6 +91,7 @@ EDGE_P1_AIM = 3.0       # aim for this past when backing up
 EDGE_BACK_RATIO = 1.7   # first guess, commanded / achieved backward mm (lap 3: backward s ~0.6 vs forward ~1.1)
 EDGE_BACK_MAX = 160.0   # mm commanded per back-up move
 EDGE_BACK_TRIES = 4
+EDGE_BACK_TOTAL = 250.0   # mm commanded: never back up further than this in one edge calibration
 EDGE_WIN = (-15.0, 100.0)  # sweep past window in which the step's end (p2) is believed
 SWEEP_NONE_PAST = 100.0 # sweep touched nothing: assume the end is as far back as the last side hit allows
 # --ctrl ekf (2026-11-29, x9prep: replay on the 8 X8 runs + Monte Carlo, /mnt stage8/x9prep)
@@ -494,6 +495,7 @@ class Follower:
         Returns the last measured past."""
         est = []
         ratio = EDGE_BACK_RATIO                 # commanded / achieved backward mm (learned on the way)
+        past0, backed, back_real = past, 0.0, 0.0               # Dec 14 sim: 'none' after an 'end' kept backing up 650 mm
         for k in range(self.edge_cal_n):
             p1 = None
             for t in range(EDGE_BACK_TRIES):
@@ -502,11 +504,18 @@ class Follower:
                     break
                 want = past - EDGE_P1_AIM       # + = back up
                 if want > 0:
-                    req = min(EDGE_BACK_MAX, want * ratio)
-                    self.dist -= abs(self.walk(-req))
+                    req = min(EDGE_BACK_MAX, want * ratio, max(0.0, EDGE_BACK_TOTAL - backed))
+                    if req < 5.0:
+                        break                   # backed up as far as allowed
+                    got_b = abs(self.walk(-req))
+                    self.dist -= got_b
+                    backed += req
+                    back_real += req / ratio    # in forward-walk mm (ratio = commanded / achieved)
                 else:                           # backed too far (end ahead of the window): forward a bit
                     req = -min(40.0, -want)
                     self.dist += self.walk(-req)
+                    backed += req
+                    back_real += req
                 sw = self._sweep()
                 if sw['state'] == 'end':
                     got = past - sw['past']
@@ -515,8 +524,12 @@ class Follower:
                     past = max(sw['past'], -SWEEP_X0)
                 elif sw['state'] == 'wall':     # the end is more than ~20 mm ahead: walk on to it
                     past = -SWEEP_X0 - 15.0
-                else:                           # nothing: we are far past the end (should not happen)
-                    past = SWEEP_NONE_PAST
+                else:                           # nothing: the wall is out of reach sideways, not behind:
+                    # backing up more cannot find it. Walk back to where the calibration started.
+                    self.log(ev='edge_cal_lost', round=k + 1, why='none', backed=round(backed, 1))
+                    if back_real > 5.0:
+                        self.dist += self.walk(back_real)
+                    return past0
             if p1 is None and EDGE_P1[0] <= past <= EDGE_P1[1]:
                 p1 = past
             if p1 is None:

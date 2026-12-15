@@ -38,6 +38,9 @@ APPROACH_STALL_N = 1      # that many such moves in a row before skipping
 APPROACH_TOL = 8.0   # mm: near enough
 REAR_SEARCH = 120.0  # mm: rear wall not felt at first -> back up at most this far (in APPROACH_MAX pieces)
 MIN_U = 15.0         # mm: moves shorter than this give no estimate (too noisy)
+FALSE_DROP = 20.0    # mm: after a move AWAY from the wall the gap cannot shrink by more than this (Dec 14 lap 5:
+                     # a back-off of 15 mm read 59 -> 4.4 mm, a current-threshold trigger) -> false contact, re-probe
+END_IN_STEP, END_IN_TRIES = 30.0, 5   # a front calibration that ends out of reach walks in until the probe touches
 REAR_THRESH = 110.0  # mA: rear probe contact threshold (150 elsewhere). exp2 run 151816: the rear contact is
                      # caught 2-3 mm after the current starts rising (not late), but it jolts the body ~2x
                      # harder than the front one, and the ruler read 10-45 mm more than the probe = the
@@ -130,6 +133,7 @@ class CornerCal:
 
     def move(self, d):
         """walk(d) and update the gap we expect at the next stop (for the rear probe's fast phase)."""
+        self.last_toward = (1.0 if self.side == 'F' else -1.0) * d
         real = self.walk(d)
         if real is None:
             self.expect = None
@@ -138,7 +142,7 @@ class CornerCal:
             self.expect -= sg * math.copysign(abs(real), d)
         return real
 
-    def stop(self, side, label):
+    def stop(self, side, label, _retry=True):
         """Probe the end wall standing still; record gap + odometry."""
         if side == 'R':
             # softer, slower contact (see REAR_THRESH): fast only where the wall cannot be yet
@@ -155,7 +159,19 @@ class CornerCal:
                    frame=int(f['frame']) if 'frame' in f else None, probe=getattr(self, 'letter', side),
                    along=round(self.along(), 1) if self.along is not None else None,
                    lat=round(self.lat(), 1) if self.lat is not None else None)
-        self.expect = rec['gap'] if r['contact'] else None
+        prev = next((x for x in reversed(self.stops) if x['contact']), None) if self.stops else None
+        away = getattr(self, 'last_toward', 0.0) < -5.0
+        if (rec['contact'] and prev is not None and self.stops[-1] is prev and away
+                and rec['gap'] < prev['gap'] - FALSE_DROP):
+            # moved away from the wall but the wall came closer: not physical -> false contact
+            self._ev('cal_false_contact', side=side, label=label, gap=rec['gap'], prev_gap=prev['gap'],
+                     moved=round(self.last_toward, 1), ext=rec['ext'], retry=int(_retry))
+            print(f'    cal {side} {label:9s} gap {rec["gap"]:.1f} after moving away from {prev["gap"]:.1f}: false contact')
+            if _retry:
+                self.last_toward = -10.0                # still "after moving away" for the re-probe
+                return self.stop(side, label + '_re', _retry=False)
+            rec['contact'], rec['gap'], rec['false'] = 0, None, 1
+        self.expect = rec['gap'] if rec['contact'] else None
         if self.ruler is not None:
             rec['ruler'] = self.ruler(f'{side} {label}')
         self.stops.append(rec)
@@ -183,6 +199,7 @@ class CornerCal:
                 return self.result(side, ok=False, why='no_wall')
             if side == 'F' and self.match > 0:
                 self.match_block(side, sg, r)
+                self.end_in(side, sg)
                 return self.result(side, ok=True)
             tries = stalls = 0
             while r['gap'] > self.near + APPROACH_TOL:
@@ -268,6 +285,17 @@ class CornerCal:
             if not r['contact']:
                 return
 
+    def end_in(self, side, sg):
+        """A front calibration that ended out of reach: walk in until the probe touches again, so that the
+        turn starts from a measured gap (Dec 14 lap 5 turned from a stale gap ~80 mm too far back)."""
+        for t in range(END_IN_TRIES):
+            if self.stops and self.stops[-1]['contact']:
+                return
+            self.move(sg * END_IN_STEP)
+            r = self.stop(side, f'end_in{t + 1}')
+            r['resume'] = 1
+        self._ev('cal_end_lost', side=side)
+
     def pair_block(self, side, sg):
         """PAIR_N x: back off to ~PAIR_FAR, then two equal forward moves (rev, cont), probing after each."""
         r = self.stops[-1]
@@ -303,7 +331,7 @@ class CornerCal:
                 continue                           # kept apart: s_fwd keeps its old meaning
             (fwd if ux > 0 else back).append(s)
         F, B = summarize(fwd), summarize(back)
-        last = next((x['gap'] for x in reversed(self.stops) if x['contact']), None)
+        last = self.stops[-1]['gap'] if self.stops and self.stops[-1]['contact'] else None
         book = self.book(side)
         res = dict(side=side, ok=ok and (F['n'] > 0 or bool(pair_s['step'])), why=why, book=book, s_fwd=F['s'], sd_fwd=F['sd'], sem=F['sem'],
                    n_fwd=F['n'], dropped_fwd=F['dropped'], s_back=B['s'], sd_back=B['sd'], n_back=B['n'],
