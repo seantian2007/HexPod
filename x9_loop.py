@@ -977,13 +977,15 @@ def main():
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='tripod',
+                    help='walking gait (default tripod)')
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     add_link_args(ap)
     a = ap.parse_args()
     a.ctrl = 'ekf'
 
-    bot = Robot(open_link(a))
+    bot = Robot(open_link(a), gait=a.gait)
     bot.odo_mode = a.odo
     print(f'frames -> {bot.log_path}')
     os.makedirs('logs', exist_ok=True)

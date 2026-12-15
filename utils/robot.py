@@ -20,7 +20,7 @@ import queue
 import threading
 import time
 
-from walk_test import get_ready
+from walk_test import get_ready, GAITS
 
 RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms without one)
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
@@ -165,7 +165,13 @@ def clip(v, lo, hi):
 
 
 class Robot:
-    def __init__(self, link, record=True, folder='logs'):
+    def __init__(self, link, record=True, folder='logs', gait='tripod'):
+        # gait (Dec 15): tripod, or ripple (4 legs down at any time, ~0.4x the speed) to test whether the
+        # per-call start/stop surge (x3_odo: 6 x walk(50) went 370 mm, one walk(300) 300 mm) goes away
+        self.gait = gait
+        fv, fw = GAITS[gait]
+        self.v_max = fv * 150              # mm/s at a full stick (command.cpp GAIT_CFG)
+        self.w_max = min(fw * 150, 21.0)   # deg/s at a full stick
         self.drift_deg = DRIFT_DEG   # live slip compensation for walk() (deg, + = steer left)
         self.odo_mode = ODO_MODE     # 'slope' or 'fixed' (x3_odo / x8_follow --odo)
         self.last_scale = ODO_SCALE  # scale and floor slope the last walk() used (for the logs)
@@ -373,7 +379,8 @@ class Robot:
 
     # ---------- primitives ----------
     def ready(self):
-        get_ready(self.link, 'tripod')
+        get_ready(self.link, self.gait)
+        self._event('gait', gait=self.gait)
         # the gyro bias needs ~1.5 s of standing still. Dec 13 (exp5 on Windows): 10 of 11 starts stopped at
         # 6 s; wait up to IMU_READY_S and say what is missing
         t0 = time.time()
@@ -395,7 +402,7 @@ class Robot:
         start = self.yaw()
         target = start + deg
         self._drain()
-        end = time.time() + abs(deg) / W_MAX * 2 + 10
+        end = time.time() + abs(deg) / self.w_max * 2 + 10
         t_cmd, watch = time.time(), {}
         while time.time() < end:
             err = target - self.yaw()
@@ -462,7 +469,7 @@ class Robot:
         x0, y0 = f['odo_x'], f['odo_y']
         need = abs(dist) / scale                    # commanded mm
         self._drain()
-        end = time.time() + need / V_MAX * 2 + 10
+        end = time.time() + need / self.v_max * 2 + 10
         t_cmd, watch = time.time(), {}
         while time.time() < end:
             f = self._frame()
@@ -498,7 +505,7 @@ class Robot:
         scale = STRAFE_SCALE_L if dist > 0 else STRAFE_SCALE_R
         need = abs(dist) / scale
         self._drain()
-        end = time.time() + need / V_MAX * 2 + 10
+        end = time.time() + need / self.v_max * 2 + 10
         t_cmd, watch = time.time(), {}
         while time.time() < end:
             f = self._frame()

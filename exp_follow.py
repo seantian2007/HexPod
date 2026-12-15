@@ -299,6 +299,8 @@ def parse(desc, cal):
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='tripod',
+                    help='walking gait (default tripod)')
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     ap.add_argument('--no-end-ap', dest='end_ap', action='store_false',
@@ -343,7 +345,7 @@ def run_lap(name, desc, cal):
     gains = calib.probe_gain()
     link = open_link(a)
     run = RunLog(name, link, a)
-    bot = Robot(link, folder=run.dir)
+    bot = Robot(link, folder=run.dir, gait=a.gait)
     bot.odo_mode = a.odo
     bot.on_event = lambda name, **kw: run.ev(name, **kw)     # Dec 13: sender restarts, dead moves
     run.attach(bot)
