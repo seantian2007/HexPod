@@ -128,7 +128,7 @@ def main():
     ap.add_argument('--drift', type=float, default=None, help='walk drift_deg (default: robot.DRIFT_DEG, as in X8)')
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope',
                     help='walk scale: from the floor slope (default) or ODO_SCALE')
-    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='tripod',
+    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='ripple',
                     help='walking gait (Dec 15: ripple to test the per-call start/stop surge)')
     ap.add_argument('--wait', type=float, default=3.0, help='tilt: seconds standing at each heading')
     add_link_args(ap)

@@ -81,7 +81,9 @@ def lift_for(h):
         k += 1
     (h0, c0), (h1, c1) = pts[k - 1], pts[k]
     return c0 + (h - h0) * (c1 - c0) / (h1 - h0)
-DRIFT_DEG = 12.0          # X6: walking forward slips this many deg to the RIGHT; walk() steers left by it.
+DRIFT_DEG = 0.0           # Dec 15: 0 = no prior slip guess (no calibration before a run; the wall-follow EKF
+                          # estimates the slip in-lap and steers with it). Was 12.0 from:
+DRIFT_DEG_X6 = 12.0       # X6: walking forward slips this many deg to the RIGHT; walk() steers left by it.
                           # 15 -> 9 (2026-11-28, X8 run 155642: with 15 it drifted LEFT ~10 mm/100 mm = 5.7 deg).
                           # 9 -> 12 (2026-11-28, X8 run 211643 video): with 9 the motion was ~5 deg right of the
                           # body (x3_odo open floor 1-3 deg right). Interpolating 9 -> -4, 15 -> +5.7 gives 0 at ~11.5.
@@ -165,9 +167,9 @@ def clip(v, lo, hi):
 
 
 class Robot:
-    def __init__(self, link, record=True, folder='logs', gait='tripod'):
-        # gait (Dec 15): tripod, or ripple (4 legs down at any time, ~0.4x the speed) to test whether the
-        # per-call start/stop surge (x3_odo: 6 x walk(50) went 370 mm, one walk(300) 300 mm) goes away
+    def __init__(self, link, record=True, folder='logs', gait='ripple'):
+        # gait (Dec 15): ripple by default (4 legs down at any time, ~0.4x the speed). x3_odo with tripod:
+        # 6 x walk(50) went 370 mm but one walk(300) 300 mm (a start/stop surge per call); ripple: both 300.
         self.gait = gait
         fv, fw = GAITS[gait]
         self.v_max = fv * 150              # mm/s at a full stick (command.cpp GAIT_CFG)

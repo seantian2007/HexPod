@@ -299,8 +299,8 @@ def parse(desc, cal):
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='slope')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
-    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='tripod',
-                    help='walking gait (default tripod)')
+    ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='ripple',
+                    help='walking gait (default ripple: no per-call start/stop surge)')
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     ap.add_argument('--no-end-ap', dest='end_ap', action='store_false',
