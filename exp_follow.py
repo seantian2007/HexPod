@@ -403,7 +403,10 @@ def run_lap(name, desc, cal):
     if not a.no_backend:
         from utils import backend
         try:
-            backend.report(run.dir, truth=a.truth or None)
+            try:
+                backend.report(run.dir, truth=a.truth or None)
+            except Exception as e:   # the run's logs are already saved; the report can be redone offline
+                print(f'back end report failed ({type(e).__name__}: {e}): run python3 -m utils.backend {run.dir}')
         except Exception as e:
             print(f'back end failed ({e}); run it later: python3 -m utils.backend {run.dir}')
             traceback.print_exc()
