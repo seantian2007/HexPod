@@ -58,6 +58,7 @@ ENTER_PAST = 100.0      # mm: by dead reckoning L2 is this far beside the new wa
                         # less: the clear walk also drifts AWAY from the old wall (X9 sim 58 mm, video
                         # 40 mm), so the new wall starts that much further ahead, and strafing before
                         # it starts drives L2's leg into the corner (X9 sim n1, wall I)
+SEEK_FACE_MAX = 600.0   # mm: seek_by_turn() walks at most this far toward the new wall
 ENTER_STRAFE = 120.0    # mm: strafe at most this far in before walking on again (then alternate)
 CLEAR_SHORT = 0.0       # mm: aim the clear walk this much short. 40 tried 2026-11-29: run 17:39 the clear
                         # walk slipped 1.3x (D out of reach), run 20:14 it walked 0.7x and with 40 short
@@ -796,6 +797,13 @@ class LoopFollower(x8.Follower):
             if r['contact']:
                 touched, gap_l = True, r['gap']
                 break
+            if walked >= start + ENTER_PAST and not self.a.enter_strafe:
+                # Dec 15: L2 is beside the new wall by dead reckoning and L still misses -> the wall is out
+                # of reach to the left. Walking on (to enter_max) left the robot near the wall's far end.
+                # Find it now with the front probe (seek_by_turn), then settle as usual.
+                if self.seek_by_turn():
+                    touched = True
+                break
             if self.a.enter_strafe and walked >= start + ENTER_PAST and strafed < ENTER_STRAFE:
                 strafed += self.strafe(self.a.seek)     # beside it by dead reckoning: strafe in
                 continue
@@ -825,12 +833,41 @@ class LoopFollower(x8.Follower):
                 break
             moved += self.strafe(self.a.seek)
         else:
-            print('  no wall found after the convex turn: stopping')
-            return False
+            if not self.seek_by_turn():
+                print('  no wall found after the convex turn: stopping')
+                return False
         self.log(ev='seek', moved=round(moved))
         ok = self.settle('convex', yaw_old)
         self.pending += ahead
         return ok
+
+    def seek_by_turn(self):
+        """Dec 15 lap (ripple, raw odometry): after the D->E convex turn the new wall stayed out of L's reach for
+        the whole enter walk, and sideways seeking (250 mm) never reached it either: the run stopped. Fallback that
+        uses only the front probe and walking (reliable in any gait): face the wall (turn left 90), walk up to it
+        watching ahead, stop with L1 SEEK_FACE_GAP from it, turn back. L2 is then ~a.gap from the wall."""
+        self.log(ev='seek_turn_start')
+        self.bot.turn(90)
+        walked, fg = 0.0, None
+        while fg is None and walked < SEEK_FACE_MAX:
+            w, fg = self.walk_watching(self.a.step)
+            walked += w
+            if w < 1.0 and fg is None:
+                break
+        if fg is None:
+            self.bot.turn(-90)
+            self.log(ev='seek_turn', walked=round(walked), front=None)
+            return False
+        face = SIDE_Y + self.a.gap - x8.L1_X       # L1 gap that leaves L2 at a.gap after turning back
+        if fg > face + 10:
+            self.bot.walk(fg - face)
+        self.bot.turn(-90)
+        self.log(ev='seek_turn', walked=round(walked), front=round(fg, 1))
+        for _ in range(4):
+            if self.bot.probe('L')['contact']:
+                return True
+            self.strafe(self.a.seek)
+        return False
 
     def no_progress(self):
         """Dec 13 watchdog for every loop of run(): NO_PROGRESS_N passes in a row with < NO_PROGRESS_MM walked
