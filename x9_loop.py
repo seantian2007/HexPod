@@ -97,6 +97,9 @@ EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a headi
 # stopping once parallel to the new wall, instead of a coarse -90 first (22 deg H->I would be over-turned 68).
 TURN_STEP = 30.0        # deg per step
 TURN_MAX = 135.0        # deg: give up stepping (fall back to the settle search) past this much
+TURN_CONFIRM_DIR = 3.0  # deg: two A/P before / after a step agree on the wall direction
+CONVEX_DEV = 10.0       # deg: a convex settle that moves the wall direction this far from the gyro's turn needs a 2nd reading
+CONVEX_AGREE = 4.0      # deg: ... and the 2nd reading must give the same wall direction (else the gyro turn is kept)
 TURN_NEAR = 8.0         # mm: an A/P toe this close to the wall during a stepped turn -> back off first
 TURN_BACKOFF_MAX = 75.0 # mm: at most this much backing off per turn
 TURN_ITERS = 11       # Dec 14: +2 for the turn back to the best reading
@@ -151,6 +154,7 @@ class LoopFollower(x8.Follower):
         self._n_check = EKF_N_CHECK
         self._shallow = False            # the corner being settled was found as a shallow one (no calibration)
         self._ignore_left = False        # this wall's ahead-left wall is a steep corner: wait for a straight hit
+        self._n_walls = []               # Dec 15: slip learned on each finished wall (slip_prior)
         self._wid = 0                    # wall index, +1 at every mark() (= the run log's wall)
         self._apy = []                   # (t min, wall index, wall direction in the gyro frame) per A/P
         orig = bot.wall_angle
@@ -404,6 +408,8 @@ class LoopFollower(x8.Follower):
         if w is None:
             print('  no wall after the corner turn: stopping')
             return False
+        if kind == 'convex':
+            w = self.convex_check(w, yaw_old)
         extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
         self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
         self.need_align = False
@@ -452,6 +458,33 @@ class LoopFollower(x8.Follower):
             self.measure_height()
         return True
 
+    def convex_check(self, w, yaw_old):
+        """Dec 15 lap 9 (Sean: trust the gyro's turn): the convex turn is a gyro turn of +90; the settle's
+        L+P / A/P corrections added 23 + 13 deg (the corner read 125, truth 90) and bent walls E and F.
+        A wall direction more than CONVEX_DEV from the gyro's 90 needs a second A/P after a step that gives
+        the same direction (within CONVEX_AGREE); else the gyro's 90 is kept."""
+        dir1 = self.bot.yaw() + w['deg']
+        dev = x9_close.wrap(dir1 - yaw_old - 90.0)
+        if abs(dev) <= CONVEX_DEV:
+            return w
+        self.log(ev='convex_doubt', dev=round(dev, 1), angle=round(w['deg'], 1))
+        for k in range(2):
+            walked, fg = self.walk_watching(AP_VERIFY_WALK)
+            w2 = self.bot.wall_angle(None)
+            if w2 is None:
+                continue
+            dir2 = self.bot.yaw() + w2['deg']
+            d = x9_close.wrap(dir2 - dir1)
+            self.log(ev='convex_recheck', walked=round(walked), angle=round(w2['deg'], 1), change=round(d, 1))
+            if abs(d) <= CONVEX_AGREE:
+                self.settled_lp = False
+                return dict(deg=w2['deg'], gap=(w2['gap_a'] + w2['gap_p']) / 2)
+            dir1 = dir2
+        deg = x9_close.wrap(yaw_old + 90.0 - self.bot.yaw())
+        self.log(ev='convex_gyro', deg=round(deg, 1))
+        self.settled_lp = False
+        return dict(deg=deg, gap=w['gap'])
+
     def refine_angle(self):
         """The corner was settled with L + A or L + P (60 mm baseline, ~2x the angle noise of A/P):
         walk one step along the new wall and measure A/P (120 mm); if the wall goes on, that
@@ -488,7 +521,27 @@ class LoopFollower(x8.Follower):
         self._mark = None
         return pts
 
+    def slip_prior(self):
+        """Dec 15 (ripple, DRIFT_DEG 0): every new wall restarted the slip filter at 0 although the run had
+        already learned ~15-24 deg on every wall, so each wall began by drifting off (lap 9: L gap 44 -> 74,
+        35 -> 61). Start each new wall from the median slip learned so far in THIS run (none: EKF_N0)."""
+        return sorted(self._n_walls)[len(self._n_walls) // 2] if self._n_walls else x8.EKF_N0
+
+    def new_heading(self):
+        if self.a.ctrl == 'ekf':
+            self.bot.drift_deg = self.slip_prior()
+
+    def ekf_start(self, gap):
+        if self.a.ctrl == 'ekf' and gap is not None and (self.ekf is None or self.new_wall):
+            self.ekf = x8.GapEKF(gap, n0=self.slip_prior())
+            self.new_wall = False
+            self.bot.drift_deg = self.ekf.n
+            return
+        super().ekf_start(gap)
+
     def mark(self):
+        if self.ekf is not None and not self.new_wall and getattr(self.ekf, 'sig_n', 99) < 8.0:
+            self._n_walls.append(self.ekf.n)     # this wall's learned slip (filter converged)
         self._mark = len(self.cur['pts'])
         self._wid += 1
 
@@ -611,6 +664,7 @@ class LoopFollower(x8.Follower):
         returned = False
         blind = False                            # the next step is a blind one (after a miss / old-wall reading)
         backed = 0.0                             # mm strafed away from the new wall (turn_backoff)
+        confirm_tried = False                    # Dec 15: one step-and-measure-again per turn
         for i in range(TURN_ITERS + 3):
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
@@ -665,13 +719,38 @@ class LoopFollower(x8.Follower):
                 if off is not None and abs(off) <= TURN_LINE:
                     self._point(0.0, lp['gap'], 'L')
                     return dict(deg=w['deg'], gap=mid)
-                if returned or abs(corner) >= TURN_LINE_CORNER:
-                    # A and P can only sit on two different walls at a shallow corner (both walls near the
-                    # heading); past TURN_LINE_CORNER a parallel A/P is the new wall and L alone disagrees
-                    # (laps 4 and 6: a notch under L at C->D) -> accept, and say so
+                if returned:
                     self.log(ev='turn_accept_l_disagree', off=round(off, 1) if off is not None else None,
                              corner=round(corner, 1))
                     return dict(deg=w['deg'], gap=mid)
+                if abs(corner) >= TURN_LINE_CORNER and not confirm_tried:
+                    # L disagrees with a parallel A/P. Lap 6: L was in the notch of wall D and the A/P right;
+                    # lap 9 (Dec 15): the A/P was 15 deg wrong at the same spot and accepting it bent the map.
+                    # Neither alone decides: step along the new wall and measure A/P + L again. Two A/P that
+                    # give the same wall direction (gyro + A/P), or A/P and L agreeing, are accepted.
+                    confirm_tried = True
+                    dir1 = self.bot.yaw() + w['deg']
+                    del self.cur['pts'][n0:]
+                    walked, fg = self.walk_watching(self.a.step)
+                    n0 = len(self.cur['pts'])
+                    w2 = self.bot.wall_angle(None)
+                    if w2 is not None:
+                        lp2 = self.bot.probe('L')
+                        mid2 = (w2['gap_a'] + w2['gap_p']) / 2
+                        off2 = lp2['gap'] - mid2 if lp2['contact'] else None
+                        d = x9_close.wrap(self.bot.yaw() + w2['deg'] - dir1)
+                        self.log(ev='turn_confirm', walked=round(walked), angle=round(w2['deg'], 1),
+                                 off=round(off2, 1) if off2 is not None else None, change=round(d, 1))
+                        if abs(w2['deg']) <= TURN_OK and (abs(d) <= TURN_CONFIRM_DIR
+                                                          or (off2 is not None and abs(off2) <= TURN_LINE)):
+                            if off2 is not None and abs(off2) <= TURN_LINE:
+                                self._point(0.0, lp2['gap'], 'L')
+                            return dict(deg=w2['deg'], gap=mid2)
+                        del self.cur['pts'][n0:]
+                        step = max(-TURN_STEP, min(TURN_STEP, w2['deg']))
+                        continue
+                    step, blind = -TURN_MIXED_STEP, False
+                    continue
                 del self.cur['pts'][n0:]
                 step = -TURN_MIXED_STEP          # A and P on two walls: not round the corner yet
                 continue
@@ -785,9 +864,14 @@ class LoopFollower(x8.Follower):
         walked, fg = self.walk_watching(go)
         self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
         if fg is not None:
+            # Dec 15 (sim): the side miss was not a wall end (the robot had drifted off a short wall after a
+            # 7 deg corner error) and the next wall is ahead: it is a CONCAVE corner. Drop the false end point
+            # and take that corner instead of stopping the run.
             self.log(ev='front_during_clear', walked=round(walked), gap=round(fg, 1))
-            print(f'  obstacle {fg:.0f} mm ahead while passing the wall end: no room for the convex turn, stopping')
-            return False
+            if self.pending and self.pending[-1][2] == 'S':
+                self.pending.pop()
+            print(f'  wall {fg:.0f} mm ahead while passing the "wall end": a concave corner after all')
+            return self.concave(fg)
         self.mark()
         self.bot.turn(90)
         self.wall_yaw = None
@@ -976,6 +1060,12 @@ def report(m):
     if not m['closed'] or len(walls) < 4:
         return
     L, t, th1, c0 = x9_close.lap_polygon(walls)
+    # Dec 15 (Sean): back on wall 1 the true turn is +-360: the gyro's excess over the lap time is its drift;
+    # every wall direction is corrected by drift * time (lengths stay the walked ones)
+    wg, rate = x9_close.drift_correct(walls, m.get('corners'))
+    if rate is not None:
+        _, t, th1, _ = x9_close.lap_polygon(wg)
+        print(f'gyro drift from the 360 deg closure: {rate:+.2f} deg/min, wall directions corrected')
     res = x9_close.close_loop(L, t, th1)
     r0 = res['r0']
     print(f'\nmap ({len(L)} walls, {m["kind"]}): closure residual {r0[0]:+.1f} deg, '

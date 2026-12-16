@@ -8,6 +8,7 @@ import x9_loop as X
 class Bot:
     def __init__(self, corner, notch):
         self.y, self.corner, self.notch = 0.0, corner, notch
+        self.stepped = False
 
     def turn(self, d):
         self.y += d
@@ -27,15 +28,35 @@ class Bot:
         return dict(contact=1, gap=37.0 + off)
 
 
+class Bot9(Bot):
+    """Lap 9 (Dec 15): near the notch the A/P reads parallel ~15 deg early (L 24 mm off); one step on, it is right."""
+    def wall_angle(self, _):
+        t, c = self.y, self.corner
+        if not self.stepped and c + 12 <= t <= c + 20:
+            return dict(deg=-2.3, gap_a=34.8, gap_p=39.6)
+        return Bot.wall_angle(self, _)
+
+    def probe(self, side):
+        t, c = self.y, self.corner
+        if not self.stepped and c + 12 <= t <= c + 20:
+            return dict(contact=1, gap=61.6)
+        return dict(contact=1, gap=37.0 + (2.1 * (c - t)) / 2)
+
+
 class Fake:
     def __init__(self, corner, notch):
         self.bot, self.cur, self.ev = Bot(corner, notch), {'pts': []}, []
+        self.a = type('A', (), {'step': 50.0})()
 
     def log(self, **k):
         self.ev.append(k)
 
     def _point(self, *a):
         pass
+
+    def walk_watching(self, d):               # Dec 15: the step-and-measure-again
+        self.bot.stepped = True
+        return d, None
 
 
 def run(corner, notch):
@@ -47,14 +68,20 @@ def run(corner, notch):
 def main():
     f, r = run(-91.3, 23.0)
     assert r is not None and abs(f.bot.y + r['deg'] - (-91.3)) < 1.5, (r, f.ev)
-    assert any(e['ev'] == 'turn_accept_l_disagree' for e in f.ev)
-    print('90 deg corner, notch under L: accepted at', round(f.bot.y + r['deg'], 1))
+    assert any(e['ev'] == 'turn_confirm' for e in f.ev), f.ev
+    print('90 deg corner, notch under L: accepted after a 2nd A/P at', round(f.bot.y + r['deg'], 1))
     f, r = run(-91.3, 0.0)
     assert r is not None and not any(e['ev'] == 'turn_accept_l_disagree' for e in f.ev)
     print('90 deg corner, no notch: normal accept')
     f, r = run(-45.0, 23.0)
     assert not any(e['ev'] == 'turn_accept_l_disagree' for e in f.ev)
     print('45 deg corner, notch under L: still vetoed (settle searches), result', r)
+    f = Fake(-90.0, 0.0)
+    f.bot = Bot9(-90.0, 0.0)
+    r = X.LoopFollower.stepped_turn(f, 0.0, -28.0)
+    got = f.bot.y + r['deg'] if r else None
+    assert r is not None and abs(got - (-90.0)) < 2.0, (got, f.ev)
+    print('lap 9: false parallel A/P near the notch rejected, corner', round(got, 1))
     print('OK')
 
 

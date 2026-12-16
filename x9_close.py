@@ -73,6 +73,53 @@ def lap_polygon(walls):
     return L, a, walls[1]['yaw'], cs[0]
 
 
+DRIFT_MAX = 3.0      # deg/min: a bigger closure drift is not believed (no correction)
+
+
+def _tmin_of(w, corners):
+    """Minutes (any zero) at which wall w's direction was measured: w['yaw_t'] (Dec 15 front end), else the
+    clock time of corner w['n'] (the turn onto it) from the map's corner list."""
+    if w.get('yaw_t') is not None:
+        return float(w['yaw_t'])
+    for c in corners or []:
+        if c.get('n') == w.get('n') and isinstance(c.get('t'), str):
+            h, m, sec = (int(v) for v in c['t'].split(':'))
+            return h * 60 + m + sec / 60.0
+    return None
+
+
+def drift_correct(walls, corners=None):
+    """Sean, Dec 15: back on wall 1 after a lap the true turn is exactly +-360 deg, so the gyro's turn
+    minus 360, divided by the time between the two measurements of wall 1, is the gyro drift rate.
+    Every wall direction is then corrected by rate * (its time - wall 1's time). No calibration
+    before the run. Walls 0..m as in lap_polygon (wall m = wall 1 again). Returns (walls, rate) with
+    rate None (walls unchanged) when times are missing or the rate is not believable."""
+    m = len(walls) - 1
+    if m < 3:
+        return walls, None
+    t = [_tmin_of(w, corners) for w in walls]
+    if t[1] is None or t[m] is None or any(v is None for v in t[1:m + 1]):
+        return walls, None
+    for i in range(2, m + 1):                 # a run across midnight
+        while t[i] < t[i - 1] - 600:
+            t[i] += 1440
+    a = [wrap(walls[i + 1]['yaw'] - walls[i]['yaw']) for i in range(1, m)]
+    total = sum(a)
+    sign = 1.0 if total > 0 else -1.0
+    span = t[m] - t[1]
+    if span <= 1.0:
+        return walls, None
+    rate = (total - sign * 360.0) / span
+    if abs(rate) > DRIFT_MAX:
+        return walls, None
+    t0 = t[0] if t[0] is not None else t[1]
+    out = []
+    for i, w in enumerate(walls):
+        ti = t[i] if t[i] is not None else t0
+        out.append(dict(w, yaw=w['yaw'] - rate * (ti - t[1])))
+    return out, rate
+
+
 def headings(theta1, a):
     th = [theta1]
     for k in range(len(a) - 1):

@@ -799,11 +799,22 @@ def frontend_result(fmap, truth):
     if len(walls) < 4:
         return []
     out = []
-    L, t, th1, c0 = x9_close.lap_polygon(walls)
+    try:
+        L, t, th1, c0 = x9_close.lap_polygon(walls)
+    except TypeError:                            # two consecutive wall lines parallel: no corner between them
+        return []
     variants = [('frontend_raw', L, t)]
     if fmap.get('closed'):
         r = x9_close.close_loop(L, t, th1)
         variants.append(('frontend_closure', r['L'], r['a']))
+        # Dec 15 (Sean): wall directions corrected by the gyro drift that the 360 deg closure reveals
+        wg, rate = x9_close.drift_correct(walls, fmap.get('corners'))
+        if rate is not None:
+            _, tg, thg, _ = x9_close.lap_polygon(wg)
+            # lengths stay the raw ones (walked along each wall); only the turns come from the corrected gyro
+            variants.append(('frontend_gyro360_raw', L, tg))
+            rg = x9_close.close_loop(L, tg, thg)
+            variants.append(('frontend_gyro360', rg['L'], rg['a']))
     for name, LL, aa in variants:
         res = dict(ablation=name, L=[round(v, 1) for v in LL], turns=[round(v, 2) for v in aa])
         if truth:
