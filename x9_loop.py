@@ -97,6 +97,8 @@ EKF_SAT_WALKS = 2       # its limit for this many walks -> stop and A/P: a headi
 # stopping once parallel to the new wall, instead of a coarse -90 first (22 deg H->I would be over-turned 68).
 TURN_STEP = 30.0        # deg per step
 TURN_MAX = 135.0        # deg: give up stepping (fall back to the settle search) past this much
+TURN_NEAR = 8.0         # mm: an A/P toe this close to the wall during a stepped turn -> back off first
+TURN_BACKOFF_MAX = 75.0 # mm: at most this much backing off per turn
 TURN_ITERS = 11       # Dec 14: +2 for the turn back to the best reading
 TURN_LINE_CORNER = 60.0  # deg: the L check (A and P on one wall) only for corners under this
 TURN_OK = 4.0           # deg: the stepped turn stops when the A/P is this close to parallel ...
@@ -608,7 +610,8 @@ class LoopFollower(x8.Follower):
         best = None                              # (|deg|, turned, w) of the new-wall reading closest to parallel
         returned = False
         blind = False                            # the next step is a blind one (after a miss / old-wall reading)
-        for i in range(TURN_ITERS):
+        backed = 0.0                             # mm strafed away from the new wall (turn_backoff)
+        for i in range(TURN_ITERS + 3):
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
                 if blind and step < 0 and abs(cur + step) > max_turn:
@@ -631,6 +634,16 @@ class LoopFollower(x8.Follower):
                 if abs(turned) >= max_turn:
                     break
                 step, blind = -TURN_STEP, True
+                continue
+            if min(w['gap_a'], w['gap_p']) <= TURN_NEAR and backed < TURN_BACKOFF_MAX:
+                # Dec 15 (sim, no turn-shift compensation): at a 45 deg corner the turn left P against the new
+                # wall; the clipped readings sent the turn back and forth until it gave up at -112. A toe this
+                # close says little: step away from the wall and measure again (no turn).
+                del self.cur['pts'][n0:]
+                self.log(ev='turn_backoff', turned=round(turned, 1), gap_a=round(w['gap_a'], 1),
+                         gap_p=round(w['gap_p'], 1))
+                backed += abs(self.strafe(-AP_BACKOFF))
+                step = 0.0
                 continue
             corner = x9_close.wrap(turned + w['deg'])
             self.log(ev='turn_step', turned=round(turned, 1), angle=round(w['deg'], 1), corner=round(corner, 1),
