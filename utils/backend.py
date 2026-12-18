@@ -19,7 +19,7 @@ Factors (residual / sigma)
   gyro      psi_b - psi_a - (imu_yaw_b - imu_yaw_a)
   contact   n_w . (p_k + R(psi_k) f) - d_w      f = touching toe's wall point in the body frame from the
             probe line (side L / A / P: (x, SIDE_Y + gap); front F: (L1_X + gap, L1_Y))
-  slope     s_w - (A + B theta_w)              theta_w = mean floor slope of the walks on wall w
+  slope     s_w - (A + B theta_w)              theta_w = mean floor slope of the walks on wall w (ablation with_slope only)
   corner    s_w - s_hat                       every corner calibration of wall w (exp4)
   anchor    x_0 = (0, 0, imu_yaw_0)
   weak      s_w - 1  (sigma 0.5), so a wall with no scale information still has a solution
@@ -27,9 +27,9 @@ Loop closure = data association: after the closing corner (event loop_closed, m 
 wall 0 again and wall m is wall 1 (same line variables, same s).
 
 Ablations (each is a full solve):
-  full         everything
+  full         everything except the slope prior
   no_cal       without the corner-calibration factors
-  no_slope     without the slope prior (s from corner calibration + closure only)
+  with_slope   the old default: plus the slope prior (not used by default since Dec 18)
   no_closure   walls after the closing corner get their own variables
   slope_only   no corner calibration, no closure
   fixed_scale  every s_w held at ODO_SCALE (the pre-Nov-29 model), closure on
@@ -50,10 +50,11 @@ import numpy as np
 import x9_close
 
 ABLATIONS = {
-    'full': dict(cal=True, slope=True, closure=True, fixed=False),
-    'no_cal': dict(cal=False, slope=True, closure=True, fixed=False),
-    'no_slope': dict(cal=True, slope=False, closure=True, fixed=False),
-    'no_closure': dict(cal=True, slope=True, closure=False, fixed=False),
+    # Dec 18 (Sean): no slope prior by default; only the weak s_w - 1 (sigma 0.5) regulariser, stated in the paper
+    'full': dict(cal=True, slope=False, closure=True, fixed=False),
+    'no_cal': dict(cal=False, slope=False, closure=True, fixed=False),
+    'with_slope': dict(cal=True, slope=True, closure=True, fixed=False),   # the old default (exp1 slope prior)
+    'no_closure': dict(cal=True, slope=False, closure=False, fixed=False),
     'slope_only': dict(cal=False, slope=True, closure=False, fixed=False),
     'fixed_scale': dict(cal=False, slope=False, closure=True, fixed=True),
     'old_odo': dict(cal=True, slope=True, closure=True, fixed=False, CALMOVE=False, SBACK=False),
