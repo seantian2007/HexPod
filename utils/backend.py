@@ -48,6 +48,7 @@ import os
 import numpy as np
 
 import x9_close
+from utils import score as scoring
 
 ABLATIONS = {
     # Dec 18 (Sean): no slope prior by default; only the weak s_w - 1 (sigma 0.5) regulariser, stated in the paper
@@ -771,8 +772,10 @@ def report_one(name, G, x0, V, info, truth, verbose):
             lp2 = lap(xp, V)
             if lp2:
                 grad[:, j] = (np.array(lp2[0]) - np.array(L)) / G.eps[j]
-        sig = [math.sqrt(max(0.0, g @ C @ g)) for g in grad]
+        CL = grad @ C @ grad.T                   # full covariance of the lengths (Dec 18: NEES with it)
+        sig = [math.sqrt(max(0.0, v)) for v in np.diag(CL)]
         res['L_sigma'] = [round(v, 1) for v in sig]
+        res['L_cov'] = [[round(float(v), 1) for v in row] for row in CL]
     except Exception as e:
         res['L_sigma_error'] = str(e)
     if truth:
@@ -790,6 +793,8 @@ def report_one(name, G, x0, V, info, truth, verbose):
         if res.get('L_sigma'):
             z = [(L[i] - tL[i]) / max(res['L_sigma'][i], 1e-6) for i in range(n)]
             res['nees'] = round(sum(v * v for v in z) / n, 2)
+    if truth:
+        res['metrics'] = scoring.score(L, a, truth, V['m'] is not None, res.get('L_cov'))
     res['_poly'] = (c0, th1, L, a)
     return res, x
 
@@ -828,6 +833,7 @@ def frontend_result(fmap, truth):
                 ce = x9_close.corner_errors(x9_close.polygon_points(c0, th1, LL, aa)[:-1],
                                             x9_close.polygon_points((0, 0), 0, tL, ta)[:-1])
                 res['corner_rms_cm'] = round(math.sqrt(sum(e * e for e in ce) / len(ce)) / 10, 2)
+            res['metrics'] = scoring.score(LL, aa, truth, bool(fmap.get('closed')))
         res['_poly'] = (c0, th1, LL, aa)
         out.append(res)
     return out
@@ -867,9 +873,11 @@ def plot(path, results, truth):
     return path
 
 
-def report(folder, truth='dec12_course.json', only=None, verbose=False):
+def report(folder, truth='dec12_course.json', only=None, verbose=False, start_wall=None):
     cfg, evs, F, fmap = load_run(folder)
     tr = json.load(open(truth)) if truth and os.path.exists(truth) else None
+    if tr and start_wall:                        # a run that started on another wall than the truth's first
+        tr = scoring.rotate_truth(tr, start_wall)
     results = frontend_result(fmap, tr)
     for name, abl in ABLATIONS.items():
         if only and name not in only:
@@ -899,6 +907,17 @@ def report(folder, truth='dec12_course.json', only=None, verbose=False):
             print(f"  {names[i] if i < len(names) else i + 1:>4}: {L / 10:6.1f}" + (f" +- {sg / 10:4.1f}" if sg else '')
                   + (f"   tape {tL[i] / 10:5.1f}" if tL and i < len(tL) else ''))
         print('  scales s_w: ' + ', '.join(f'{w}:{s:.3f}' for w, s in full['scales'].items()))
+    if tr:
+        # Dec 18 (paper Table I): the separate metrics, no composite score
+        print(f"\n{'map':>22} {'corners':>8} {'corner cm':>9} {'scale %':>7} {'len mm':>6} {'scaled':>6} "
+              f"{'len %':>5} {'turn':>5} {'NEES':>6} {'band95':>11} {'<2sig':>5}")
+        for r in results:
+            m = r.get('metrics') or {}
+            g = lambda k, fmt='': format(m[k], fmt) if m.get(k) is not None else '-'
+            print(f"{r['ablation']:>22} {str(m.get('corners_reached', '-')) + '/' + str(m.get('corners_true', '-')):>8} "
+                  f"{g('corner_rmse_cm'):>9} {g('scale_pct'):>7} {g('len_rms_mm', '.0f'):>6} "
+                  f"{g('len_rms_mm_scaled', '.0f'):>6} {g('len_rms_pct'):>5} {g('turn_rmse_deg'):>5} "
+                  f"{g('nees'):>6} {str(m.get('nees_band95', '-')):>11} {g('within_2sigma'):>5}")
     png = plot(os.path.join(folder, 'backend_maps.png'), results, tr)
     out = [{k: v for k, v in r.items() if k != '_poly'} for r in results]
     with open(os.path.join(folder, 'backend.json'), 'w') as fh:
@@ -913,8 +932,9 @@ def main():
     ap.add_argument('--truth', default='dec12_course.json', help='course tape json ("" = none)')
     ap.add_argument('--only', nargs='*', choices=list(ABLATIONS), help='only these ablations')
     ap.add_argument('-v', action='store_true', help='print the solver iterations')
+    ap.add_argument('--start-wall', help="the truth wall the run started on, e.g. B (default: the truth's first)")
     a = ap.parse_args()
-    report(a.folder.rstrip('/'), a.truth or None, a.only, a.v)
+    report(a.folder.rstrip('/'), a.truth or None, a.only, a.v, a.start_wall)
 
 
 if __name__ == '__main__':
