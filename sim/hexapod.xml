@@ -8,8 +8,11 @@
     tibia theta3: 0 = tibia in line with the femur, positive folds it down -> axis +y
   so fk.py's  z = L2 sin(t2) + L3 sin(t2 - t3)  is what this tree gives.
 
-  Masses are estimates (total ~2.2 kg = TOTAL_WEIGHT_NEWTON / g): body 1.00 kg
-  (frame, 6 coxa servos, 4x18650, boards), per leg 0.205 kg. Weigh the parts to refine.
+  Masses (Dec 18): robot without batteries weighed 2064.4 g; + 4 x 18650 ~192 g = 2.256 kg.
+  Split by part: 18 servos x 62 g (25 kg class, not weighed), printed parts by STL volume
+  (rookidroid STLs, same effective density for all), ~150 g boards/holder/hardware in the body.
+  Per leg 0.203 kg: coxa link (joint parts) 0.020, femur box with BOTH femur and tibia
+  servos 0.163, tibia (foot parts) 0.020. Body 1.038 kg (6 coxa servos, batteries, boards).
 -->
 <mujoco model="macaroon_hexapod">
   <compiler angle="degree" autolimits="true"/>
@@ -46,7 +49,7 @@
     <!-- z = 0.0955 m: coxa plane above the floor when standing (89.5 mm + 6 mm foot radius) -->
     <body name="body" pos="0 0 0.0955">
       <freejoint name="root"/>
-      <geom name="body_plate" type="mesh" mesh="body_hex" mass="1.00" rgba="0.3 0.45 0.7 1"/>
+      <geom name="body_plate" type="mesh" mesh="body_hex" mass="1.038" rgba="0.3 0.45 0.7 1"/>
       <geom name="head_mark" type="box" size="0.012 0.012 0.004" pos="0.09 0 0.032" rgba="1 0.3 0.2 1" contype="0" conaffinity="0" mass="0"/>
       <site name="imu" pos="0 0 0.01" size="0.005"/>
 
@@ -54,14 +57,15 @@
       <body name="R1_coxa" pos="0.0852 -0.0492 0" euler="0 0 -30" childclass="leg">
         <joint name="R1_coxa" class="coxa"/>
         <geom name="R1_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="R1_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="R1_femur" pos="0.062 0 0">
           <joint name="R1_femur" class="femur"/>
-          <geom name="R1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="R1_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="R1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="R1_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="R1_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="R1_tibia" pos="0.076 0 0">
             <joint name="R1_tibia" class="tibia"/>
-            <geom name="R1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="R1_foot" class="foot" pos="0.132 0 0"/>
             <site name="R1_toe" pos="0.132 0 0" size="0.003"/>
           </body>
@@ -72,14 +76,15 @@
       <body name="R2_coxa" pos="0.0000 -0.0984 0" euler="0 0 -90" childclass="leg">
         <joint name="R2_coxa" class="coxa"/>
         <geom name="R2_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="R2_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="R2_femur" pos="0.062 0 0">
           <joint name="R2_femur" class="femur"/>
-          <geom name="R2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="R2_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="R2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="R2_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="R2_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="R2_tibia" pos="0.076 0 0">
             <joint name="R2_tibia" class="tibia"/>
-            <geom name="R2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="R2_foot" class="foot" pos="0.132 0 0"/>
             <site name="R2_toe" pos="0.132 0 0" size="0.003"/>
           </body>
@@ -90,14 +95,15 @@
       <body name="R3_coxa" pos="-0.0852 -0.0492 0" euler="0 0 -150" childclass="leg">
         <joint name="R3_coxa" class="coxa"/>
         <geom name="R3_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="R3_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="R3_femur" pos="0.062 0 0">
           <joint name="R3_femur" class="femur"/>
-          <geom name="R3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="R3_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="R3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="R3_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="R3_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="R3_tibia" pos="0.076 0 0">
             <joint name="R3_tibia" class="tibia"/>
-            <geom name="R3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="R3_foot" class="foot" pos="0.132 0 0"/>
             <site name="R3_toe" pos="0.132 0 0" size="0.003"/>
           </body>
@@ -108,14 +114,15 @@
       <body name="L1_coxa" pos="0.0852 0.0492 0" euler="0 0 30" childclass="leg">
         <joint name="L1_coxa" class="coxa"/>
         <geom name="L1_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="L1_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="L1_femur" pos="0.062 0 0">
           <joint name="L1_femur" class="femur"/>
-          <geom name="L1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="L1_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="L1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="L1_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="L1_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="L1_tibia" pos="0.076 0 0">
             <joint name="L1_tibia" class="tibia"/>
-            <geom name="L1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="L1_foot" class="foot" pos="0.132 0 0"/>
             <site name="L1_toe" pos="0.132 0 0" size="0.003"/>
           </body>
@@ -126,14 +133,15 @@
       <body name="L2_coxa" pos="0.0000 0.0984 0" euler="0 0 90" childclass="leg">
         <joint name="L2_coxa" class="coxa"/>
         <geom name="L2_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="L2_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="L2_femur" pos="0.062 0 0">
           <joint name="L2_femur" class="femur"/>
-          <geom name="L2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="L2_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="L2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="L2_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="L2_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="L2_tibia" pos="0.076 0 0">
             <joint name="L2_tibia" class="tibia"/>
-            <geom name="L2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="L2_foot" class="foot" pos="0.132 0 0"/>
             <site name="L2_toe" pos="0.132 0 0" size="0.003"/>
           </body>
@@ -144,14 +152,15 @@
       <body name="L3_coxa" pos="-0.0852 0.0492 0" euler="0 0 150" childclass="leg">
         <joint name="L3_coxa" class="coxa"/>
         <geom name="L3_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
-        <geom name="L3_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
         <body name="L3_femur" pos="0.062 0 0">
           <joint name="L3_femur" class="femur"/>
-          <geom name="L3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
-          <geom name="L3_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <!-- the femur box holds BOTH the femur and the tibia servo -->
+          <geom name="L3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.039"/>
+          <geom name="L3_femur_servo" class="servo_box" pos="0.012 0 0" mass="0.062"/>
+          <geom name="L3_tibia_servo" class="servo_box" pos="0.064 0 0" mass="0.062"/>
           <body name="L3_tibia" pos="0.076 0 0">
             <joint name="L3_tibia" class="tibia"/>
-            <geom name="L3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.015"/>
             <geom name="L3_foot" class="foot" pos="0.132 0 0"/>
             <site name="L3_toe" pos="0.132 0 0" size="0.003"/>
           </body>

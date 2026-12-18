@@ -28,7 +28,9 @@ Ctrl + right-drag to push it. Space pauses. A CSV of every frame is written to `
 
 ## Model numbers that are estimates (refine by weighing / measuring)
 
-- masses: body 1.00 kg, per leg 0.205 kg (two 60 g servos on the leg), total 2.14 kg
+- masses: weighed 2064.4 g without batteries + ~192 g cells = 2.256 kg; split by part from the
+  rookidroid STL volumes and 62 g per servo (not weighed): body 1.038 kg, per leg 0.203 kg
+  (coxa link 0.020, femur box with the femur AND tibia servos 0.163, tibia/foot 0.020)
 - servo: position actuator kp 20 N m/rad, torque limit 2.2 N m, joint damping 0.6 N m s/rad
   (back-EMF: 2.2 N m stall / ~200 deg/s no-load), armature 0.005 kg m^2
 - foot: sphere r 6 mm, friction 0.9, contact solref 5 ms
