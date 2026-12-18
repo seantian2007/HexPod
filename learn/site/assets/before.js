@@ -140,3 +140,72 @@ const BEFORE_I18N = {
 </dl>`,
   },
 };
+BEFORE_I18N.es = {
+  bfT: 'Antes de empezar',
+  bf_build: `<dl class="bfl">
+<dt>Lee primero</dt><dd>Nada. Esta página es opcional hasta la <a href="../stage5/index.html">Etapa 5</a>: las Etapas 0–4 necesitan como mucho una pata.</dd>
+<dt>Instala para esta etapa</dt><dd>El Arduino IDE con soporte para ESP32 y una biblioteca (<a href="../setup/index.html#esp32">Preparación, paso 5</a>), para el paso 6 de abajo. Python (<a href="../setup/index.html#python">Preparación, paso 3</a>) para enviar los primeros comandos desde tu ordenador.</dd>
+<dt>Hardware</dt><dd>Las piezas del paso 1, una impresora 3D (o un servicio de impresión), llaves Allen, un multímetro y una fuente de alimentación de laboratorio que puedas fijar en 7.4 V con límite de corriente.</dd>
+<dt>Archivos que usarás</dt><dd>Las piezas imprimibles y la guía de montaje de <a href="https://github.com/rookidroid/hexapod">rookidroid/hexapod</a>; nuestros sketches <code>learn/firmware/i2c_scan</code> y <code>learn/firmware/messenger</code> (<a href="../setup/index.html#code">cómo descargarlos</a>).</dd>
+</dl>`,
+  bf_s0: `<dl class="bfl">
+<dt>Lee primero</dt><dd>Nada: cada unidad y fórmula se presenta en esta página.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada para la página y el cuaderno en línea. Para probarlo con un servo real: el Arduino IDE preparado para un Nano (<a href="../setup/index.html#nano">Preparación, paso 5</a>).</dd>
+<dt>Hardware</dt><dd>Opcional: uno de los servos del robot, un Arduino Nano, una fuente de laboratorio y tres cables. ¿Sin hardware? El cuaderno usa nuestras mediciones.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage0_servo.py</code>; el sketch <code>learn/firmware/stage0_servo</code> (escribes un ancho de pulso y el servo se mueve).</dd>
+</dl>`,
+  bf_s1: `<dl class="bfl">
+<dt>Lee primero</dt><dd>La <a href="../stage0/index.html">Etapa 0</a> ayuda (qué es el ángulo de un servo). Seno y coseno se repasan en el paso 1.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada para el cuaderno en línea. Para ejecutarlo en tu ordenador: Python y marimo (<a href="../setup/index.html#python">Preparación, pasos 3–4</a>).</dd>
+<dt>Hardware</dt><dd>Solo para el extra: una pata montada en la placa del robot, con el firmware mensajero (<a href="../build/index.html">Construcción</a>) y su puerto configurado en Python (<a href="../setup/index.html#port">Preparación, paso 6</a>).</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage1_fk.py</code>; la versión terminada del mismo código es <code>utils/fk.py</code>.</dd>
+</dl>`,
+  bf_s2: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage0/index.html">Etapa 0</a> (de ancho de pulso a ángulo) y <a href="../stage1/index.html">Etapa 1</a> (convenciones de ángulos).</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo para trabajar con nuestros datos. Para calibrar tu propio robot: Python (<a href="../setup/index.html#python">Preparación, paso 3</a>) y el puerto serie (<a href="../setup/index.html#port">paso 6</a>).</dd>
+<dt>Hardware</dt><dd>Opcional: el robot con el firmware mensajero, una app de nivel en el móvil o una escuadra impresa, y una regla.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage2_cal.py</code>; tu tabla de calibración acaba en <code>constants.py</code>.</dd>
+</dl>`,
+  bf_s3: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage1/index.html">Etapa 1</a> (cinemática directa). La trigonometría inversa y el teorema del coseno se repasan aquí.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo. Para el extra con el robot: Python y el puerto serie (<a href="../setup/index.html#python">Preparación, pasos 3–6</a>).</dd>
+<dt>Hardware</dt><dd>Solo para el extra: el robot completo y calibrado (<a href="../stage2/index.html">Etapa 2</a>), porque el extra es un baile de seis patas movido por tu <code>ik()</code>.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage3_ik.py</code>; código terminado en <code>utils/ik.py</code>.</dd>
+</dl>`,
+  bf_s4: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage1/index.html">Etapa 1</a> y <a href="../stage3/index.html">Etapa 3</a>. Derivadas y matrices se repasan más abajo.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo. Para el extra: Python y el puerto serie (<a href="../setup/index.html#python">Preparación, pasos 3–6</a>).</dd>
+<dt>Hardware</dt><dd>Solo para el extra: el robot completo de pie y un medidor USB o una pinza amperimétrica para leer la corriente de la batería.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage4_jacobian.py</code>; código terminado en <code>utils/Jacobian.py</code>.</dd>
+</dl>`,
+  bf_s5: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage3/index.html">Etapa 3</a> (IK) y la lectura por columnas de la Etapa 4. Sistemas de referencia y rotaciones se repasan más abajo.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo. Para el extra: Python y el puerto serie (<a href="../setup/index.html#python">Preparación, pasos 3–6</a>).</dd>
+<dt>Hardware</dt><dd>Desde aquí el extra necesita el robot completo: las seis patas montadas (<a href="../build/index.html">Construcción</a>) y calibradas (<a href="../stage2/index.html">Etapa 2</a>). Prueba primero en el aire con la fuente de laboratorio.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage5_body.py</code>; código terminado en <code>utils/body_ik.py</code> y <code>utils/Rotation.py</code>.</dd>
+</dl>`,
+  bf_s6: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage5/index.html">Etapa 5</a> (body_ik). La idea de velocidad articular de la Etapa 4 ayuda.</dd>
+<dt>Instala para esta etapa</dt><dd>Para conducir el robot: Python con pygame y un mando que pygame reconozca (<a href="../setup/index.html#gamepad">Preparación, paso 7</a>). Nada nuevo para la página y el cuaderno en línea.</dd>
+<dt>Hardware</dt><dd>El robot completo y calibrado, con su <b>batería</b>: de pie y caminando consume más de 5 A, más de lo que da una fuente de laboratorio típica. Un mando (o el teclado). Un suelo despejado de aproximadamente 1 m × 1 m.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage6_gait.py</code>; <code>telop.py</code> conduce el robot, usando <code>utils/walker.py</code>, <code>utils/gaits.py</code> y <code>utils/gamepad.py</code>.</dd>
+</dl>`,
+  bf_s7: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage6/index.html">Etapa 6</a> y el firmware mensajero de <a href="../build/index.html">Construcción</a>. No hace falta saber C++ para leer esta página.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo para la página y el cuaderno. Para ejecutar el nuevo firmware: el Arduino IDE con soporte para ESP32 y la biblioteca Adafruit PWM Servo Driver (<a href="../setup/index.html#esp32">Preparación, paso 5</a>).</dd>
+<dt>Hardware</dt><dd>El robot completo, primero colgado en el aire y luego en el suelo. Ten a mano el sketch mensajero: volver a subirlo te devuelve a la Etapa 6 en un minuto.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage7_realtime.py</code>. El firmware está en la rama <code>dev-code_wifi</code> (<a href="../setup/index.html#code">Preparación, paso 2</a>): abre <code>firmware/hexapod/hexapod.ino</code> en el Arduino IDE (compila automáticamente los archivos de <code>src/core/</code>) y súbelo. Condúcelo con <code>python3 esp_teleop.py --serial</code> de la misma rama.</dd>
+</dl>`,
+  bf_s8: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage4/index.html">Etapa 4</a>, <a href="../stage5/index.html">Etapa 5</a> y <a href="../stage7/index.html">Etapa 7</a>. Vectores, atan2 y promedios se repasan más abajo.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo para la página y el cuaderno. En el robot: la misma preparación de Arduino que en la Etapa 7 (<a href="../setup/index.html#esp32">Preparación, paso 5</a>); el sketch de prueba de sensores no necesita bibliotecas extra.</dd>
+<dt>Hardware</dt><dd>Solo para el robot real: una placa IMU (usamos una Adafruit LSM6DSOX, dirección I²C 0x6A) y una placa de sensor de corriente (Adafruit INA260, cambiada de 0x40 a 0x44 uniendo su pad A1 con estaño; el paso 1 explica por qué). Sustituye al puente J8–J9, así que toda la corriente de los servos pasa por ella (paso 6). Ambas se conectan a los mismos dos cables I²C que los chips de los servos. Necesitas un soldador, tiras de pines y algunos cables. ¿Primera vez soldando? Practica antes con una tira de pines de sobra.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage8_sensing.py</code>. En <code>dev-code_wifi</code>: <code>firmware/sensor_test/sensor_test.ino</code> imprime las lecturas en bruto de los sensores; comprueba que <code>learn/firmware/i2c_scan</code> encuentre 0x40, 0x41, 0x44 y 0x6A. La versión Wi-Fi de <code>firmware/hexapod</code> imprime en el Serial Monitor, tras subirla, el nombre de su red (<code>hexapod-XXXX</code>) y la contraseña; conéctate a esa red y el robot estará en <code>192.168.4.1</code>.</dd>
+</dl>`,
+  bf_s9: `<dl class="bfl">
+<dt>Lee primero</dt><dd><a href="../stage4/index.html">Etapa 4</a> (matrices), <a href="../stage6/index.html">Etapa 6</a> (odometría) y <a href="../stage8/index.html">Etapa 8</a> (sensores y ruido). Promedios, la campana de Gauss y el producto de matrices se repasan más abajo.</dd>
+<dt>Instala para esta etapa</dt><dd>Nada nuevo. Python es opcional (<a href="../setup/index.html#notebook">Preparación, paso 4</a>).</dd>
+<dt>Hardware</dt><dd>Ninguno. Todo se ejecuta en simulación, con números de nuestro robot.</dd>
+<dt>Archivos que usarás</dt><dd><code>learn/notebooks/stage9_estimation.py</code>.</dd>
+</dl>`,
+};

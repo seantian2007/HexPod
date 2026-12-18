@@ -1,7 +1,7 @@
 /* HexPod Academy shared runtime: language switch, navigation, lazy looping clips, canvas helpers.
    Each page sets <body data-root="../" data-page="s3"> and defines PAGE_I18N = {en:{...}, zh:{...}}.
    To add a language: add a block to COMMON_I18N below and to every PAGE_I18N, plus LANG_NAMES. */
-const LANG_NAMES = { en: 'English', zh: '中文' };
+const LANG_NAMES = { en: 'English', zh: '中文', es: 'Español' };
 
 const STAGES = [
   { id: 'home', href: '', n: '⌂' },
@@ -21,7 +21,7 @@ const STAGES = [
 
 const COMMON_I18N = {
   en: {
-    langLabel: 'Language',
+    langLabel: 'Language', mlTime: 'TIME', mlPre: 'NEEDS', mlTools: 'TOOLS',
     n_home: 'Home', n_setup: 'Set up your computer', n_build: 'Build the robot', n_s0: 'Servos & power', n_s1: 'Forward kinematics', n_s2: 'Calibration',
     n_s3: 'Inverse kinematics', n_s4: 'Jacobian & forces', n_s5: 'Body kinematics', n_s6: 'Walking gaits',
     n_s7: 'Real-time on ESP32', n_s8: 'Sensing the body', n_s9: 'Where am I? Estimation',
@@ -36,7 +36,7 @@ const COMMON_I18N = {
     clipPlay: 'Play', clipPause: 'Pause',
   },
   zh: {
-    langLabel: '语言',
+    langLabel: '语言', mlTime: '时间', mlPre: '前置', mlTools: '工具',
     n_home: '首页', n_setup: '配置电脑', n_build: '组装机器人', n_s0: '舵机与电源', n_s1: '正运动学', n_s2: '标定',
     n_s3: '逆运动学', n_s4: 'Jacobian 与受力', n_s5: '机身运动学', n_s6: '步态',
     n_s7: 'ESP32 实时控制', n_s8: '感知自己的身体', n_s9: '我在哪？状态估计',
@@ -49,6 +49,21 @@ const COMMON_I18N = {
     credOurs: '我们的实机', credRk: 'rookidroid/hexapod · GPL-3.0', credPD: '公有领域 · Wikimedia Commons', credWM: 'Wikimedia Commons · 作者与许可见文件页',
     footNote: '硬件设计：<a href="https://github.com/rookidroid/hexapod">rookidroid/hexapod</a>（Macaroon，GPL-3.0），标注“rookidroid”的图片来自该仓库。其余内容（数学、代码，以及标注“我们的实机”的照片和视频）都来自从零做这台机器人的过程。',
     clipPlay: '播放', clipPause: '暂停',
+  },
+  es: {
+    langLabel: 'Idioma', mlTime: 'TIEMPO', mlPre: 'REQUISITOS', mlTools: 'HERRAMIENTAS',
+    n_home: 'Inicio', n_setup: 'Prepara tu ordenador', n_build: 'Construye el robot', n_s0: 'Servos y alimentación', n_s1: 'Cinemática directa', n_s2: 'Calibración',
+    n_s3: 'Cinemática inversa', n_s4: 'Jacobiano y fuerzas', n_s5: 'Cinemática del cuerpo', n_s6: 'Modos de andar',
+    n_s7: 'Tiempo real en el ESP32', n_s8: 'Sentir el cuerpo', n_s9: '¿Dónde estoy? Estimación',
+    stage: 'Etapa', soon: 'próximamente',
+    workedT: 'Ejemplo resuelto', trapT: 'Confusión habitual', robotT: '¿Tienes el robot?',
+    predictBtn: 'Mostrar la respuesta',
+    seeS3: 'Ver el cuaderno de la Etapa 3 →',
+    openNb: 'Abrir el cuaderno de práctica →',
+    fromBuild: 'De nuestra construcción',
+    credOurs: 'nuestro robot', credRk: 'rookidroid/hexapod · GPL-3.0', credPD: 'dominio público · Wikimedia Commons', credWM: 'Wikimedia Commons · autor y licencia en la página del archivo',
+    footNote: 'Diseño del hardware: <a href="https://github.com/rookidroid/hexapod">rookidroid/hexapod</a> (Macaroon, GPL-3.0); las imágenes marcadas “rookidroid” vienen de ese repositorio. Todo lo demás (matemáticas, código, fotos y vídeos marcados “nuestro robot”) viene de construir este robot desde cero.',
+    clipPlay: 'Reproducir', clipPause: 'Pausa',
   },
 };
 
