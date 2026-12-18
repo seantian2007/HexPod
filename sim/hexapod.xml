@@ -1,0 +1,195 @@
+<!--
+  Macaroon hexapod (rookidroid/hexapod) for MuJoCo, Dec 18 2026.
+  Units: SI (m, kg, s, rad). Body frame: x forward, y left, z up (same as constants.py).
+
+  Joint angles are the SAME numbers as utils/ik.py (converted to rad):
+    coxa  theta1: about +z, 0 = leg points straight out (alpha_i)
+    femur theta2: positive = femur up    -> axis -y of the leg frame
+    tibia theta3: 0 = tibia in line with the femur, positive folds it down -> axis +y
+  so fk.py's  z = L2 sin(t2) + L3 sin(t2 - t3)  is what this tree gives.
+
+  Masses are estimates (total ~2.2 kg = TOTAL_WEIGHT_NEWTON / g): body 1.00 kg
+  (frame, 6 coxa servos, 4x18650, boards), per leg 0.205 kg. Weigh the parts to refine.
+-->
+<mujoco model="macaroon_hexapod">
+  <compiler angle="degree" autolimits="true"/>
+  <option timestep="0.001" integrator="implicitfast" gravity="0 0 -9.81"/>
+
+  <default>
+    <default class="leg">
+      <!-- damping = servo back-EMF braking, armature = gearbox-reflected rotor inertia -->
+      <joint type="hinge" damping="0.6" armature="0.005" frictionloss="0.02"/>
+      <default class="coxa"><joint axis="0 0 1" range="-45 45"/></default>
+      <default class="femur"><joint axis="0 -1 0" range="-75 75"/></default>
+      <default class="tibia"><joint axis="0 1 0" range="15 165"/></default>
+      <default class="link"><geom type="capsule" size="0.008" rgba="0.95 0.85 0.65 1" contype="0" conaffinity="0"/></default>
+      <default class="servo_box"><geom type="box" size="0.020 0.010 0.019" rgba="0.15 0.15 0.15 1" contype="0" conaffinity="0"/></default>
+      <!-- foot: rubber pad, the only leg part that touches the floor -->
+      <default class="foot"><geom type="sphere" size="0.006" mass="0.005" rgba="0.2 0.2 0.2 1"
+          friction="0.9 0.005 0.0001" condim="3" solref="0.005 1" solimp="0.95 0.99 0.001"/></default>
+    </default>
+    <!-- 25 kg-cm servo = 2.45 N m stall at 8.4 V; ~2.2 N m at 7.4 V. kp: full torque at ~6 deg error -->
+    <default class="servo_act"><position kp="20" forcerange="-2.2 2.2"/></default>
+  </default>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.85 0.85 0.85" rgb2="0.75 0.75 0.75" width="512" height="512"/>
+    <material name="grid" texture="grid" texrepeat="10 10" reflectance="0.05"/>
+    <!-- hexagonal body plate: 6 corners at the coxa directions, z from -25 to +30 mm -->
+    <mesh name="body_hex" vertex="0.0953 -0.055 -0.025 0.0 -0.11 -0.025 -0.0953 -0.055 -0.025 -0.0953 0.055 -0.025 0.0 0.11 -0.025 0.0953 0.055 -0.025 0.0953 -0.055 0.03 0.0 -0.11 0.03 -0.0953 -0.055 0.03 -0.0953 0.055 0.03 0.0 0.11 0.03 0.0953 0.055 0.03"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 2" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="5 5 0.1" material="grid" friction="0.9 0.005 0.0001"/>
+
+    <!-- z = 0.0955 m: coxa plane above the floor when standing (89.5 mm + 6 mm foot radius) -->
+    <body name="body" pos="0 0 0.0955">
+      <freejoint name="root"/>
+      <geom name="body_plate" type="mesh" mesh="body_hex" mass="1.00" rgba="0.3 0.45 0.7 1"/>
+      <geom name="head_mark" type="box" size="0.012 0.012 0.004" pos="0.09 0 0.032" rgba="1 0.3 0.2 1" contype="0" conaffinity="0" mass="0"/>
+      <site name="imu" pos="0 0 0.01" size="0.005"/>
+
+      <!-- leg R1: coxa servo axis at m = (85.2, -49.2) mm, leg points out at alpha = -30 deg -->
+      <body name="R1_coxa" pos="0.0852 -0.0492 0" euler="0 0 -30" childclass="leg">
+        <joint name="R1_coxa" class="coxa"/>
+        <geom name="R1_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="R1_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="R1_femur" pos="0.062 0 0">
+          <joint name="R1_femur" class="femur"/>
+          <geom name="R1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="R1_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="R1_tibia" pos="0.076 0 0">
+            <joint name="R1_tibia" class="tibia"/>
+            <geom name="R1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R1_foot" class="foot" pos="0.132 0 0"/>
+            <site name="R1_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+      <!-- leg R2: coxa servo axis at m = (0, -98.4) mm, leg points out at alpha = -90 deg -->
+      <body name="R2_coxa" pos="0.0000 -0.0984 0" euler="0 0 -90" childclass="leg">
+        <joint name="R2_coxa" class="coxa"/>
+        <geom name="R2_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="R2_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="R2_femur" pos="0.062 0 0">
+          <joint name="R2_femur" class="femur"/>
+          <geom name="R2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="R2_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="R2_tibia" pos="0.076 0 0">
+            <joint name="R2_tibia" class="tibia"/>
+            <geom name="R2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R2_foot" class="foot" pos="0.132 0 0"/>
+            <site name="R2_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+      <!-- leg R3: coxa servo axis at m = (-85.2, -49.2) mm, leg points out at alpha = -150 deg -->
+      <body name="R3_coxa" pos="-0.0852 -0.0492 0" euler="0 0 -150" childclass="leg">
+        <joint name="R3_coxa" class="coxa"/>
+        <geom name="R3_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="R3_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="R3_femur" pos="0.062 0 0">
+          <joint name="R3_femur" class="femur"/>
+          <geom name="R3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="R3_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="R3_tibia" pos="0.076 0 0">
+            <joint name="R3_tibia" class="tibia"/>
+            <geom name="R3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="R3_foot" class="foot" pos="0.132 0 0"/>
+            <site name="R3_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+      <!-- leg L1: coxa servo axis at m = (85.2, 49.2) mm, leg points out at alpha = 30 deg -->
+      <body name="L1_coxa" pos="0.0852 0.0492 0" euler="0 0 30" childclass="leg">
+        <joint name="L1_coxa" class="coxa"/>
+        <geom name="L1_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="L1_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="L1_femur" pos="0.062 0 0">
+          <joint name="L1_femur" class="femur"/>
+          <geom name="L1_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="L1_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="L1_tibia" pos="0.076 0 0">
+            <joint name="L1_tibia" class="tibia"/>
+            <geom name="L1_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L1_foot" class="foot" pos="0.132 0 0"/>
+            <site name="L1_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+      <!-- leg L2: coxa servo axis at m = (0, 98.4) mm, leg points out at alpha = 90 deg -->
+      <body name="L2_coxa" pos="0.0000 0.0984 0" euler="0 0 90" childclass="leg">
+        <joint name="L2_coxa" class="coxa"/>
+        <geom name="L2_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="L2_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="L2_femur" pos="0.062 0 0">
+          <joint name="L2_femur" class="femur"/>
+          <geom name="L2_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="L2_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="L2_tibia" pos="0.076 0 0">
+            <joint name="L2_tibia" class="tibia"/>
+            <geom name="L2_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L2_foot" class="foot" pos="0.132 0 0"/>
+            <site name="L2_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+      <!-- leg L3: coxa servo axis at m = (-85.2, 49.2) mm, leg points out at alpha = 150 deg -->
+      <body name="L3_coxa" pos="-0.0852 0.0492 0" euler="0 0 150" childclass="leg">
+        <joint name="L3_coxa" class="coxa"/>
+        <geom name="L3_coxa_link" class="link" fromto="0 0 0 0.062 0 0" mass="0.020"/>
+        <geom name="L3_femur_servo" class="servo_box" pos="0.045 0 0" mass="0.060"/>
+        <body name="L3_femur" pos="0.062 0 0">
+          <joint name="L3_femur" class="femur"/>
+          <geom name="L3_femur_link" class="link" fromto="0 0 0 0.076 0 0" mass="0.020"/>
+          <geom name="L3_tibia_servo" class="servo_box" pos="0.060 0 0" mass="0.060"/>
+          <body name="L3_tibia" pos="0.076 0 0">
+            <joint name="L3_tibia" class="tibia"/>
+            <geom name="L3_tibia_link" class="link" fromto="0 0 0 0.124 0 0" mass="0.025"/>
+            <geom name="L3_foot" class="foot" pos="0.132 0 0"/>
+            <site name="L3_toe" pos="0.132 0 0" size="0.003"/>
+          </body>
+        </body>
+      </body>
+
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="R1_coxa" joint="R1_coxa" class="servo_act"/>
+    <position name="R1_femur" joint="R1_femur" class="servo_act"/>
+    <position name="R1_tibia" joint="R1_tibia" class="servo_act"/>
+    <position name="R2_coxa" joint="R2_coxa" class="servo_act"/>
+    <position name="R2_femur" joint="R2_femur" class="servo_act"/>
+    <position name="R2_tibia" joint="R2_tibia" class="servo_act"/>
+    <position name="R3_coxa" joint="R3_coxa" class="servo_act"/>
+    <position name="R3_femur" joint="R3_femur" class="servo_act"/>
+    <position name="R3_tibia" joint="R3_tibia" class="servo_act"/>
+    <position name="L1_coxa" joint="L1_coxa" class="servo_act"/>
+    <position name="L1_femur" joint="L1_femur" class="servo_act"/>
+    <position name="L1_tibia" joint="L1_tibia" class="servo_act"/>
+    <position name="L2_coxa" joint="L2_coxa" class="servo_act"/>
+    <position name="L2_femur" joint="L2_femur" class="servo_act"/>
+    <position name="L2_tibia" joint="L2_tibia" class="servo_act"/>
+    <position name="L3_coxa" joint="L3_coxa" class="servo_act"/>
+    <position name="L3_femur" joint="L3_femur" class="servo_act"/>
+    <position name="L3_tibia" joint="L3_tibia" class="servo_act"/>
+  </actuator>
+
+  <sensor>
+    <framequat name="imu_quat" objtype="site" objname="imu"/>
+    <gyro name="imu_gyro" site="imu"/>
+    <accelerometer name="imu_acc" site="imu"/>
+  </sensor>
+
+  <keyframe>
+    <!-- standing pose: every leg at (theta1, theta2, theta3) = (0, 30, 105) deg -->
+    <key name="stand" qpos="0 0 0.0955 1 0 0 0 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326" ctrl="0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326 0 0.5236 1.8326"/>
+  </keyframe>
+</mujoco>
