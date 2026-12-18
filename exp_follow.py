@@ -309,6 +309,11 @@ def parse(desc, cal):
     ap.add_argument('--no-view', action='store_true',
                     help='no live map window (the view is still recorded: python3 -m utils.live_view <run>)')
     if cal:
+        # Dec 18 (Sean, after the advisor meeting): no corner calibration by default. It took ~30 % of a lap, its s
+        # did not match the walls' (15 % low, +-15 %), the back-and-forth disturbs the odometry, and s_i leaves
+        # the factor graph. --corner-cal brings the old front/rear calibration blocks back.
+        ap.add_argument('--corner-cal', action='store_true',
+                        help='calibrate at concave corners (front F / rear R blocks), off by default since Dec 18')
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
         ap.add_argument('--cal-step', type=float, default=CAL_STEP, help='mm per calibration move')
         ap.add_argument('--rear-probe', choices=['auto', 'R'], default='auto',
@@ -356,7 +361,7 @@ def run_lap(name, desc, cal):
                    robot=module_constants(robot_mod), x8=module_constants(x8), x9=module_constants(x9_loop))
     print(f'run folder -> {run.dir}')
     print(f'slope model: s = {model["A"]:.3f} + {model["B"]:.3f} * theta  ({model["source"]})')
-    fol = ExpFollower(bot, a, run, cal=cal)
+    fol = ExpFollower(bot, a, run, cal=cal and getattr(a, 'corner_cal', False))
     view = live_view.start(run.dir, fol, bot, truth=a.truth, window=not a.no_view)
     t0 = time.time()
     try:
