@@ -324,7 +324,9 @@ def parse(desc, cal):
                              '0 = the old approach + --cal-n round trips')
         ap.add_argument('--cal-pairs', type=int, default=corner_cal.PAIR_N,
                         help='front calibrations end with this many equal-move pairs (rev / cont), 0 = none')
-        ap.add_argument('--edge-cal', type=int, default=x8.EDGE_CAL_N,
+        # Dec 18: off by default. Its s was 15 % low and +-15 % per shot (laps 4, 9), and its back-and-forth
+        # at the convex corner lost the wall end in the sim (edge_cal_lost)
+        ap.add_argument('--edge-cal', type=int, default=0,
                         help='convex corners: sweep calibrations of the wall just ended (sweep, step, sweep), 0 = none')
         ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
     add_link_args(ap)

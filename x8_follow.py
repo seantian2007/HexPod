@@ -448,10 +448,12 @@ class Follower:
             self.prev_gap = gap = SWEEP_GAP_MIN
             self.log(ev='sweep_strafe_out', gap=round(gap, 1))
         retried = False
+        self._end_confirmed = False              # Dec 18: the sweep touched the end face (x9 convex uses it)
         for k in range(3):
             sw = self._sweep()
             if sw['state'] == 'end':
                 past = max(sw['past'], -SWEEP_X0)
+                self._end_confirmed = True
                 return self.edge_cal(past) if self.edge_cal_n > 0 else past
             if sw['state'] == 'none':
                 # Dec 13: the side probe runs every 2nd walk, so the end can be up to ~140 mm back while
@@ -462,6 +464,7 @@ class Follower:
                     sw = self._sweep()
                     if sw['state'] == 'end':
                         past = max(sw['past'], -SWEEP_X0)
+                        self._end_confirmed = True
                         return self.edge_cal(past) if self.edge_cal_n > 0 else past
                 # the last side probe <= 100 mm back still touched, so the end cannot be further
                 # back than that: if the sweep found nothing, under-walk rather than overshoot

@@ -43,10 +43,25 @@ class Bot9(Bot):
         return dict(contact=1, gap=37.0 + (2.1 * (c - t)) / 2)
 
 
+class Bot10(Bot):
+    """Lap 10 (Dec 15, ripple): after the in-place turn the new wall is out of A/P reach until the robot strafes
+    ~60 mm toward it."""
+    strafed = 0.0
+
+    def wall_angle(self, _):
+        if self.strafed < 60.0:
+            return None
+        return Bot.wall_angle(self, _)
+
+
 class Fake:
     def __init__(self, corner, notch):
         self.bot, self.cur, self.ev = Bot(corner, notch), {'pts': []}, []
-        self.a = type('A', (), {'step': 50.0})()
+        self.a = type('A', (), {'step': 50.0, 'seek': 40.0})()
+
+    def strafe(self, d):
+        self.bot.strafed = getattr(self.bot, 'strafed', 0.0) + d
+        return d
 
     def log(self, **k):
         self.ev.append(k)
@@ -82,6 +97,13 @@ def main():
     got = f.bot.y + r['deg'] if r else None
     assert r is not None and abs(got - (-90.0)) < 2.0, (got, f.ev)
     print('lap 9: false parallel A/P near the notch rejected, corner', round(got, 1))
+    f = Fake(-90.0, 0.0)
+    f.bot = Bot10(-90.0, 0.0)
+    r = X.LoopFollower.stepped_turn(f, 0.0, -28.0)
+    got = f.bot.y + r['deg'] if r else None
+    assert r is not None and abs(got - (-90.0)) < 2.0, (got, f.ev)
+    assert any(e['ev'] == 'turn_seek' for e in f.ev), f.ev
+    print('lap 10: wall out of A/P reach after the turn, strafed in, corner', round(got, 1))
     print('OK')
 
 

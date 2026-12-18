@@ -99,6 +99,14 @@ TURN_STEP = 30.0        # deg per step
 TURN_MAX = 135.0        # deg: give up stepping (fall back to the settle search) past this much
 TURN_CONFIRM_DIR = 3.0  # deg: two A/P before / after a step agree on the wall direction
 CONVEX_DEV = 10.0       # deg: a convex settle that moves the wall direction this far from the gyro's turn needs a 2nd reading
+CONVEX_AP_TRIES = 5     # Dec 15 lap 10: convex settle rounds (strafe / one step), heading never changed by L + A/P
+CLEAR_FRONT_MIN = 25.0  # mm: a wall ahead after a confirmed wall end: back off to this front gap before the convex turn
+TURN_SEEK_FROM = 50.0   # deg turned: from here an A/P double miss -> strafe toward the new wall (not more turn)
+TURN_SEEK_MAX = 120.0   # mm
+CONVEX_SETTLE_DEV = 5.0 # deg: convex settle: A/P may move the wall direction this far from the gyro's 90 (else gap only)
+CONVEX_WALK_MAX = 100.0 # mm: at most this much walking in the convex settle (P not yet beside a short new wall)
+CONVEX_TOUCH = 8.0      # mm: an A/P/L gap at or below this after a convex turn = toe against the wall -> back off
+NEW_WALL_SEEK = 150.0   # mm: an L miss this soon after a corner is the robot off the wall, not the wall's end
 CONVEX_AGREE = 4.0      # deg: ... and the 2nd reading must give the same wall direction (else the gyro turn is kept)
 TURN_NEAR = 8.0         # mm: an A/P toe this close to the wall during a stepped turn -> back off first
 TURN_BACKOFF_MAX = 75.0 # mm: at most this much backing off per turn
@@ -403,13 +411,13 @@ class LoopFollower(x8.Follower):
         the stepped turn; else the settle search), start its record, check the loop."""
         if w is not None:
             self.settled_lp = False
+        elif kind == 'convex':
+            w = self.convex_settle(yaw_old)
         else:
             w = self.checked_settle(kind, yaw_old)
         if w is None:
             print('  no wall after the corner turn: stopping')
             return False
-        if kind == 'convex':
-            w = self.convex_check(w, yaw_old)
         extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
         self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
         self.need_align = False
@@ -457,6 +465,80 @@ class LoopFollower(x8.Follower):
         if self.a.height:
             self.measure_height()
         return True
+
+    def convex_settle(self, yaw_old):
+        """Dec 15 lap 10 (Sean: the gyro gives the wall angle): after a convex turn the wall direction is the
+        gyro's +90. Lap 10 wall E: A touched at gap 0 (toe on the wall), L + A then read 25.6 deg and the robot
+        turned away from the wall by it, then walked 200 mm to verify and lost E. Here the heading is only
+        squared to the gyro's 90; A/P may correct it by at most CONVEX_DEV. Misses and touches are fixed by
+        strafing (and at most CONVEX_WALK_MAX of walking when only P is off a short wall), never by turning.
+        Returns dict(deg, gap) like wall_angle_any (deg relative to the current heading)."""
+        self.settled_lp = False
+        target = yaw_old + 90.0
+        d = x9_close.wrap(target - self.bot.yaw())
+        if abs(d) > 2.0:
+            self.bot.turn(d)
+        walked = 0.0
+        for k in range(CONVEX_AP_TRIES):
+            w = self.bot.wall_angle(None)
+            a_hit, p_hit = self.bot.last_ap
+            gap_a, gap_p = self.bot.last_ap_gaps
+            touch = (a_hit and gap_a <= CONVEX_TOUCH) or (p_hit and gap_p <= CONVEX_TOUCH)
+            if w is not None and not touch:
+                dev = x9_close.wrap(self.bot.yaw() + w['deg'] - target)
+                gap = (w['gap_a'] + w['gap_p']) / 2
+                if abs(dev) <= CONVEX_SETTLE_DEV:
+                    self.log(ev='convex_ap', angle=round(w['deg'], 1), dev=round(dev, 1),
+                             gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
+                    return dict(deg=w['deg'], gap=gap)
+                # a big A/P after a gyro turn = a probe on something else (wall end, notch): keep the gyro,
+                # only use the gap
+                self.log(ev='convex_ap_ignored', angle=round(w['deg'], 1), dev=round(dev, 1))
+                return dict(deg=x9_close.wrap(target - self.bot.yaw()), gap=gap)
+            self.log(ev='convex_miss', round=k + 1, a=round(gap_a, 1) if a_hit else None,
+                     p=round(gap_p, 1) if p_hit else None)
+            if touch:
+                self.strafe(-AP_BACKOFF)             # toe against the wall: away from it
+            elif a_hit and not p_hit and walked < CONVEX_WALK_MAX:
+                w2, fg = self.walk_watching(self.a.step)   # P not beside the new wall yet: one step on
+                walked += w2
+                if fg is not None or w2 < 1.0:
+                    break
+            else:
+                self.strafe(self.a.seek)             # a toe out of reach: closer to the wall
+            d = x9_close.wrap(target - self.bot.yaw())
+            if abs(d) > 2.0:
+                self.bot.turn(d)
+        # no clean A/P: the gyro's direction, the gap from L (strafe in until L touches)
+        moved = 0.0
+        lp = self.bot.probe('L')
+        while not lp['contact'] and moved < self.a.seek_max:
+            moved += self.strafe(self.a.seek)
+            lp = self.bot.probe('L')
+        if lp['contact'] and lp['gap'] <= CONVEX_TOUCH:
+            self.strafe(-AP_BACKOFF)
+            lp = self.bot.probe('L')
+        self.log(ev='convex_gyro_only', l=round(lp['gap'], 1) if lp['contact'] else None, strafed=round(moved))
+        if not lp['contact']:
+            return None
+        return dict(deg=x9_close.wrap(target - self.bot.yaw()), gap=lp['gap'])
+
+    def wall_ended(self, last):
+        """Dec 15 lap 10: an L miss right after a corner (wall E, 100 mm in) was taken as the wall's end and
+        the robot swept for an end that was not there. Within NEW_WALL_SEEK of the corner, look for the wall
+        sideways first (at most 2 seek strafes); only then is it the end."""
+        if self.walls and len(self.corners) and self.dist < NEW_WALL_SEEK:
+            moved = 0.0
+            for k in range(2):
+                moved += self.strafe(self.a.seek)
+                r = self.side()
+                if r['contact']:
+                    self.log(ev='new_wall_seek', moved=round(moved), gap=round(r['gap'], 1))
+                    self.last_gap = None
+                    return self.keep_gap(r['gap']) is None
+            self.log(ev='new_wall_seek', moved=round(moved), gap=None)
+            return True
+        return super().wall_ended(last)
 
     def convex_check(self, w, yaw_old):
         """Dec 15 lap 9 (Sean: trust the gyro's turn): the convex turn is a gyro turn of +90; the settle's
@@ -665,6 +747,7 @@ class LoopFollower(x8.Follower):
         blind = False                            # the next step is a blind one (after a miss / old-wall reading)
         backed = 0.0                             # mm strafed away from the new wall (turn_backoff)
         confirm_tried = False                    # Dec 15: one step-and-measure-again per turn
+        seeked = 0.0                             # Dec 18: mm strafed toward the new wall after A/P misses
         for i in range(TURN_ITERS + 3):
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
@@ -678,12 +761,21 @@ class LoopFollower(x8.Follower):
             if w is None:
                 del self.cur['pts'][n0:]
                 self.log(ev='turn_step', turned=round(turned, 1), angle=None)
-                if best is not None and best[0] <= TURN_OK and not returned:
+                if (best is not None and best[0] <= TURN_OK and not returned
+                        and abs(x9_close.wrap(best[1] + best[2]['deg'])) >= TURN_LINE_CORNER):
                     # had a parallel A/P (vetoed by L) and then overturned past the new wall: go back to it
                     back = x9_close.wrap(best[1] + best[2]['deg'] - turned)
                     self.log(ev='turn_back_to_best', to=round(best[1] + best[2]['deg'], 1), step=round(back, 1))
                     returned = True
                     step = back
+                    continue
+                if abs(turned) >= TURN_SEEK_FROM and seeked < TURN_SEEK_MAX:
+                    # Dec 15 lap 10 (ripple) C->D: past 60 deg both A and P missed (the in-place turn shifts the
+                    # body away from the new wall, out of reach); more turning then gave up. Strafe toward the
+                    # new wall and measure again, no turn.
+                    seeked += self.strafe(self.a.seek)
+                    self.log(ev='turn_seek', turned=round(turned, 1), strafed=round(seeked))
+                    step = 0.0
                     continue
                 if abs(turned) >= max_turn:
                     break
@@ -812,7 +904,12 @@ class LoopFollower(x8.Follower):
         self._turn_in_steps(theta)
         walked, fg = self.walk_watching(SHALLOW_WALK)
         self.log(ev='shallow_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
-        w = self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX)
+        # Dec 15 lap 10 (C->D, a 90 deg corner taken for shallow): after the 30 deg turn the wall was 28 mm
+        # straight ahead (walked 0), and the shallow limit of 60 deg made the stepped turn give up at -32.
+        # A wall ahead right after the shallow turn = a normal corner: allow the full turn.
+        if fg is not None:
+            self.log(ev='shallow_is_corner', walked=round(walked), front=round(fg, 1))
+        w = self.stepped_turn(yaw_old, first=0.0, max_turn=TURN_MAX if fg is not None else SHALLOW_TURN_MAX)
         return self.settle('concave', yaw_old, w)
 
     def shallow_signal(self, r, z):
@@ -846,7 +943,12 @@ class LoopFollower(x8.Follower):
         self._turn_in_steps(deg)
         walked, fg = self.walk_watching(SHALLOW_WALK / 2)
         self.log(ev='shallow_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
-        w = self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX)
+        # Dec 15 lap 10 (C->D, a 90 deg corner taken for shallow): after the 30 deg turn the wall was 28 mm
+        # straight ahead (walked 0), and the shallow limit of 60 deg made the stepped turn give up at -32.
+        # A wall ahead right after the shallow turn = a normal corner: allow the full turn.
+        if fg is not None:
+            self.log(ev='shallow_is_corner', walked=round(walked), front=round(fg, 1))
+        w = self.stepped_turn(yaw_old, first=0.0, max_turn=TURN_MAX if fg is not None else SHALLOW_TURN_MAX)
         return self.settle('concave', yaw_old, w)
 
     def convex(self, extra=0.0):
@@ -856,6 +958,22 @@ class LoopFollower(x8.Follower):
             self.log(ev='no_end')
             self.need_align = True
             return True
+        if not getattr(self, '_end_confirmed', False):
+            # Dec 18 (sim, ripple): L missed in mid-wall (slip carried the body out of reach) and both sweeps
+            # touched nothing, so the run took a convex corner that was not there. An end the sweep did not
+            # see: look for the wall sideways first; only if it is not there either is it a corner.
+            moved = 0.0
+            for k in range(2):
+                moved += self.strafe(self.a.seek)
+                r = self.side()
+                if r['contact']:
+                    self.log(ev='end_unconfirmed_wall', moved=round(moved), gap=round(r['gap'], 1))
+                    self.last_gap = None
+                    self.keep_gap(r['gap'])
+                    self.need_align = True
+                    return True
+            self.log(ev='end_unconfirmed', moved=round(moved))
+            self.strafe(-moved)
         # the wall END point: the sweep touched the end face `past` mm behind L2, ~gap beyond the line
         g = self.prev_gap if self.prev_gap is not None else self.a.gap
         p = self._body_to_world(-past, SIDE_Y + g)
@@ -863,6 +981,16 @@ class LoopFollower(x8.Follower):
         go = max(0.0, x8.TOE_RADIUS + self.a.gap - past - self.a.clear_short)
         walked, fg = self.walk_watching(go)
         self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
+        walked_clear = walked
+        if fg is not None and getattr(self, '_end_confirmed', False):
+            # Dec 18 (sim + lap 10, E->F): the sweep touched the end face, so this IS a convex corner; the wall
+            # ahead is a farther one (wall I lies ~55 cm beyond E's end). Turning it into a concave corner
+            # wrecked E->F. Stop clearing (back off if the toe is on it) and take the convex turn; the enter
+            # walk makes up the shorter clear.
+            self.log(ev='front_after_end', walked=round(walked), gap=round(fg, 1))
+            if fg < CLEAR_FRONT_MIN:
+                self.walk(-(CLEAR_FRONT_MIN - fg))
+            fg = None
         if fg is not None:
             # Dec 15 (sim): the side miss was not a wall end (the robot had drifted off a short wall after a
             # 7 deg corner error) and the next wall is ahead: it is a CONCAVE corner. Drop the false end point
@@ -886,7 +1014,7 @@ class LoopFollower(x8.Follower):
         # started yet": stop walking and strafe toward it (the seek below). The new wall starts
         # as far ahead as the body centre was from the old wall line.
         n_pend = len(self.pending)
-        start = SIDE_Y + g                        # dead reckoning: where the new wall begins
+        start = SIDE_Y + g + max(0.0, go - walked_clear)   # dead reckoning: where the new wall begins
         walked, fg = self.walk_watching(ENTER_BLIND)
         touched, gap_l, strafed = False, None, 0.0
         while fg is None and walked < self.a.enter_max:
