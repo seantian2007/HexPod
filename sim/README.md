@@ -9,13 +9,15 @@ body motion per walk command).
 | `hexapod.xml` | MJCF model: body, 6 legs x 3 hinge joints, 18 position servos, rubber feet, IMU site |
 | `hexsim.py` | `HexSim`: one `frame()` = one 20 ms firmware frame (shaper, Walker, body_ik, 3 deg clamp, odometry) + 20 physics steps of 1 ms |
 | `run_walk.py` | walks straight like `Robot.walk()` and prints commanded odometry vs real motion |
+| `replay.html` | 3D replay in a browser of a run saved with `--export` (open the file, then "打开自己导出的 JSON") |
 
 ## Run (from the repo root, the folder with `constants.py`)
 
 ```
 pip install mujoco
 python -m sim.run_walk                 # ripple, 1 x walk(300), prints s = real/odo
-python -m sim.run_walk --view          # 3D viewer, real time
+mjpython -m sim.run_walk --view        # 3D viewer, real time (macOS needs mjpython; Windows/Linux: python)
+python -m sim.run_walk --export run.json   # save every frame for replay.html
 python -m sim.run_walk --calls 6       # 6 x walk(50)
 python -m sim.run_walk --gait tripod --calls 6
 python -m sim.run_walk --friction 0.5 --kp 10

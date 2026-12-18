@@ -26,8 +26,8 @@ def clip(v, lo, hi):
 
 
 class Runner:
-    def __init__(self, sim, viewer=None, rows=None):
-        self.sim, self.viewer, self.rows = sim, viewer, rows
+    def __init__(self, sim, viewer=None, rows=None, frames=None):
+        self.sim, self.viewer, self.rows, self.frames = sim, viewer, rows, frames
 
     def frame(self, lx=0.0, ly=0.0, rx=0.0):
         s = self.sim
@@ -37,6 +37,10 @@ class Runner:
             p = s.true_pose()
             self.rows.append([round(s.t, 3), lx, ly, rx, *np.round(cmd, 3), *np.round(s.odo, 2),
                               *np.round(p, 2), *s.contacts().astype(int)])
+        if self.frames is not None:                  # for sim/replay.html: body pose + 18 joint angles
+            q = s.data.qpos
+            self.frames.append([round(float(v), 5) for v in q[:7]] +
+                               [round(float(v), 4) for v in q[7:25]] + [int(c) for c in s.contacts()])
         if self.viewer is not None:
             if not self.viewer.is_running():
                 raise SystemExit('viewer closed')
@@ -80,14 +84,16 @@ def main():
     ap.add_argument('--kp', type=float, default=None, help='servo gain N m/rad (model: 20)')
     ap.add_argument('--view', action='store_true', help='open the MuJoCo viewer (real time)')
     ap.add_argument('--no-csv', action='store_true')
+    ap.add_argument('--export', metavar='JSON', help='save every frame (qpos + contacts) for sim/replay.html')
     args = ap.parse_args()
 
     sim = HexSim(args.gait, friction=args.friction, kp=args.kp)
     rows = None if args.no_csv else []
+    frames = [] if args.export else None
     p0 = sim.true_pose()
 
     def go(viewer=None):
-        r = Runner(sim, viewer, rows)
+        r = Runner(sim, viewer, rows, frames)
         for _ in range(args.calls):
             r.walk(args.dist / args.calls, hold_heading=not args.no_hold)
 
@@ -117,6 +123,16 @@ def main():
     print(f'  real sideways      : {left:+7.1f} mm  (+ = left)')
     print(f'  yaw change         : {p1[2] - p0[2]:+7.2f} deg')
     print(f'  IK failures {sim.ik_fail}, speed clamps {sim.clamps}')
+
+    if frames is not None:
+        import json
+        meta = {'gait': args.gait, 'calls': args.calls, 'dist': args.dist, 'dt': DT,
+                'odo_mm': round(odo, 1), 'fwd_mm': round(fwd, 1), 'left_mm': round(left, 1),
+                'dyaw_deg': round(p1[2] - p0[2], 2),
+                'columns': 'qpos[0:7] (x y z m, quat w x y z), 18 joint angles rad (R1..L3 coxa femur tibia), 6 contacts'}
+        with open(args.export, 'w') as f:
+            json.dump({'meta': meta, 'frames': frames}, f, separators=(',', ':'))
+        print(f'  replay data: {args.export}')
 
     if rows is not None:
         os.makedirs(os.path.join(HERE, 'logs'), exist_ok=True)

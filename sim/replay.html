@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>六足仿真回放</title>
+<meta name="claude:search" content="六足机器人 MuJoCo 仿真的网页 3D 回放：机身和 18 个关节按仿真每一帧运动，可播放、拖动进度、调速度、切换 ripple 和 tripod 步态片段，下方是脚触地的步态图。也能打开自己导出的 JSON。类似动画回放器或数字孪生查看器。">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;600&family=Noto+Sans+SC:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--panel:light-dark(#fff,#1f2327);--ink:light-dark(#0b0d0f,#eef1f3);--mute:light-dark(#4a535b,#a3adb5);--red:#e8251a;--line:light-dark(#9aa5ae,#3b434a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,"Noto Sans SC",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:0 auto;padding:16px max(2vw,16px) 28px;display:grid;gap:14px}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:baseline;justify-content:space-between}
+h1{font:600 clamp(26px,4vw,38px)/1.05 "Inter Tight","Noto Sans SC",sans-serif;margin:0}
+#stage{position:relative;height:min(62vh,560px);min-height:320px;border-radius:6px;overflow:hidden;background:var(--panel)}
+#stage canvas{display:block;width:100%;height:100%}
+#hud{position:absolute;left:12px;top:10px;font-size:14px;line-height:1.45;pointer-events:none;background:color-mix(in srgb,var(--panel) 80%,transparent);padding:8px 10px;border-radius:4px}
+#hud b{font-size:22px;font-family:"Inter Tight",sans-serif}
+#msg{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,select,label.file{min-height:44px;padding:0 14px;border-radius:4px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font:600 15px Inter,"Noto Sans SC",sans-serif;cursor:pointer;display:inline-flex;align-items:center}
+button.main{background:var(--ink);color:var(--bg);border-color:var(--ink);min-width:90px;justify-content:center}
+button:focus-visible,select:focus-visible,input:focus-visible,label.file:focus-within{outline:3px solid var(--red);outline-offset:2px}
+input[type=range]{flex:1 1 220px;accent-color:var(--red);height:44px}
+label.file input{position:absolute;opacity:0;width:1px;height:1px}
+.chk{display:inline-flex;gap:6px;align-items:center;font-size:15px;min-height:44px}
+.chk input{width:20px;height:20px;accent-color:var(--red)}
+#gait{width:100%;height:150px;display:block;background:var(--panel);border-radius:6px}
+.note{color:var(--mute);font-size:14px;margin:0}
+.res{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.res div{background:var(--panel);border-radius:6px;padding:10px 12px}
+.res span{display:block;color:var(--mute);font-size:13px}
+.res b{font:600 24px "Inter Tight",sans-serif}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>六足仿真 3D 回放</h1>
+    <p class="note">MuJoCo 算出的每一帧：机身位姿 + 18 个关节角，50 Hz。脚变红表示正在触地。</p>
+  </header>
+
+  <div id="stage"><div id="msg">正在加载 three.js 和仿真数据…</div><div id="hud"></div></div>
+
+  <div class="bar">
+    <button id="play" class="main" type="button">播放</button>
+    <input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="进度">
+    <select id="speed" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+  </div>
+  <div class="bar">
+    <select id="clip" aria-label="片段"></select>
+    <label class="chk"><input id="follow" type="checkbox" checked> 镜头跟随机身</label>
+    <label class="chk"><input id="trail" type="checkbox" checked> 机身轨迹</label>
+    <label class="file">打开自己导出的 JSON<input id="file" type="file" accept=".json,application/json"></label>
+  </div>
+
+  <div class="res" id="res"></div>
+
+  <canvas id="gait" aria-label="步态图：每条腿触地的时间"></canvas>
+  <p class="note">步态图：每行一条腿，深色 = 触地，红线 = 当前时刻。在 Mac 上导出自己的片段：<code>python -m sim.run_walk --export my.json</code>，然后用上面的按钮打开。鼠标左键旋转，右键平移，滚轮缩放。</p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+  const LEGS=[["R1",.0852,-.0492,-30],["R2",0,-.0984,-90],["R3",-.0852,-.0492,-150],["L1",.0852,.0492,30],["L2",0,.0984,90],["L3",-.0852,.0492,150]];
+  const CLIPS=[["ripple.json","ripple，1 × walk(300 mm)"],["tripod.json","tripod，6 × walk(50 mm)"]];
+  const $=id=>document.getElementById(id);
+  const stage=$('stage'),msg=$('msg'),hud=$('hud'),seek=$('seek'),playB=$('play');
+  let clip=null,k=0,playing=false,acc=0,last=0;
+
+  if(!window.THREE){msg.textContent='three.js 没加载成功，请检查网络后刷新。';}
+  else{
+  THREE.Object3D.DefaultUp.set(0,0,1);
+  const css=getComputedStyle(document.body);
+  const dark=matchMedia('(prefers-color-scheme: dark)').matches&&document.documentElement.dataset.theme!=='light'||document.documentElement.dataset.theme==='dark';
+  const renderer=new THREE.WebGLRenderer({antialias:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+  renderer.shadowMap.enabled=true;
+  stage.prepend(renderer.domElement);
+  const scene=new THREE.Scene();
+  scene.background=new THREE.Color(dark?0x1f2327:0xf3f5f7);
+  const cam=new THREE.PerspectiveCamera(40,1,0.01,20);
+  cam.position.set(-0.55,-0.7,0.45);
+  const ctl=new THREE.OrbitControls(cam,renderer.domElement);
+  ctl.target.set(0,0,0.08);ctl.enableDamping=true;
+  scene.add(new THREE.HemisphereLight(0xffffff,dark?0x333333:0x8899aa,0.8));
+  const sun=new THREE.DirectionalLight(0xffffff,0.7);
+  sun.position.set(-1,-1.5,3);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+  Object.assign(sun.shadow.camera,{left:-1,right:1,top:1,bottom:-1,near:.1,far:6});
+  scene.add(sun,sun.target);
+
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(8,8),new THREE.MeshStandardMaterial({color:dark?0x2a2f34:0xdde2e6,roughness:1}));
+  floor.receiveShadow=true;floor.position.z=-0.002;scene.add(floor);
+  const grid=new THREE.GridHelper(8,80,dark?0x6a737b:0x6f7a83,dark?0x4a535b:0x9aa5ae);
+  grid.rotation.x=Math.PI/2;grid.position.z=0.0005;scene.add(grid);
+  const axis=new THREE.ArrowHelper(new THREE.Vector3(1,0,0),new THREE.Vector3(0,-0.32,0.001),0.3,0xe8251a,0.03,0.02);
+  scene.add(axis);
+
+  const mat=(c,r=.6)=>new THREE.MeshStandardMaterial({color:c,roughness:r});
+  const M={body:mat(0x4d73b3,.5),link:mat(0xf2d9a6),servo:mat(0x262626,.4),foot:mat(0x333333),hit:mat(0xe8251a,.4),head:mat(0xe8251a)};
+  const shadow=o=>{o.castShadow=true;return o};
+  const rod=(len,r)=>{const g=new THREE.CylinderGeometry(r,r,len,16);g.rotateZ(-Math.PI/2);g.translate(len/2,0,0);return shadow(new THREE.Mesh(g,M.link))};
+  const box=(x)=>{const m=shadow(new THREE.Mesh(new THREE.BoxGeometry(.04,.02,.038),M.servo));m.position.x=x;return m};
+
+  const body=new THREE.Group();scene.add(body);
+  const hex=new THREE.Shape();
+  [-30,-90,-150,150,90,30].forEach((a,i)=>{const r=.11,x=r*Math.cos(a*Math.PI/180),y=r*Math.sin(a*Math.PI/180);i?hex.lineTo(x,y):hex.moveTo(x,y)});
+  const plate=shadow(new THREE.Mesh(new THREE.ExtrudeGeometry(hex,{depth:.055,bevelEnabled:false}),M.body));
+  plate.position.z=-.025;body.add(plate);
+  const head=new THREE.Mesh(new THREE.BoxGeometry(.024,.024,.008),M.head);head.position.set(.09,0,.034);body.add(head);
+
+  const joints=[],feet=[];
+  for(const [n,x,y,a] of LEGS){
+    const mount=new THREE.Group();mount.position.set(x,y,0);mount.rotation.z=a*Math.PI/180;body.add(mount);
+    const coxa=new THREE.Group();mount.add(coxa);coxa.add(rod(.062,.008),box(.045));
+    const femur=new THREE.Group();femur.position.x=.062;coxa.add(femur);femur.add(rod(.076,.008),box(.06));
+    const tibia=new THREE.Group();tibia.position.x=.076;femur.add(tibia);tibia.add(rod(.124,.007));
+    const foot=shadow(new THREE.Mesh(new THREE.SphereGeometry(.007,20,14),M.foot));foot.position.x=.132;tibia.add(foot);
+    joints.push(coxa,femur,tibia);feet.push(foot);
+  }
+  const trailGeo=new THREE.BufferGeometry();
+  const trail=new THREE.Line(trailGeo,new THREE.LineBasicMaterial({color:0xe8251a}));scene.add(trail);
+
+  function pose(f){
+    body.position.set(f[0],f[1],f[2]);
+    body.quaternion.set(f[4],f[5],f[6],f[3]);
+    for(let j=0;j<6;j++){
+      joints[3*j].rotation.z=f[7+3*j];          // coxa: about +z
+      joints[3*j+1].rotation.y=-f[8+3*j];       // femur: about -y
+      joints[3*j+2].rotation.y=f[9+3*j];        // tibia: about +y
+      feet[j].material=f[25+j]?M.hit:M.foot;
+    }
+  }
+
+  function show(i){
+    if(!clip)return;
+    k=Math.max(0,Math.min(clip.frames.length-1,i|0));
+    const f=clip.frames[k],f0=clip.frames[0];
+    pose(f);
+    trailGeo.setDrawRange(0,k+1);
+    trail.visible=$('trail').checked;
+    if($('follow').checked){
+      const dx=f[0]-ctl.target.x,dy=f[1]-ctl.target.y;
+      ctl.target.x+=dx;ctl.target.y+=dy;cam.position.x+=dx;cam.position.y+=dy;
+    }
+    sun.position.set(f[0]-1,f[1]-1.5,3);sun.target.position.set(f[0],f[1],0);
+    seek.value=k;
+    const dt=clip.meta.dt||.02,c=f.slice(25,31).reduce((a,b)=>a+b,0);
+    hud.innerHTML=`<b>${(k*dt).toFixed(2)} s</b><br>前进 ${((f[0]-f0[0])*1000).toFixed(1)} mm<br>侧移 ${((f[1]-f0[1])*1000).toFixed(1)} mm<br>${c} 只脚触地`;
+    drawGait();
+  }
+
+  function load(data,label){
+    if(!data||!Array.isArray(data.frames)||!data.frames.length||data.frames[0].length<31)throw new Error('不是 run_walk --export 导出的文件');
+    clip=data;
+    const pts=new Float32Array(data.frames.length*3);
+    data.frames.forEach((f,i)=>{pts[3*i]=f[0];pts[3*i+1]=f[1];pts[3*i+2]=.002});
+    trailGeo.setAttribute('position',new THREE.BufferAttribute(pts,3));
+    seek.max=data.frames.length-1;
+    const m=data.meta||{},s=m.odo_mm?(m.fwd_mm/m.odo_mm):NaN;
+    const items=[["片段",label],["commanded odometry",m.odo_mm!=null?m.odo_mm+' mm':'–'],["真实前进",m.fwd_mm!=null?m.fwd_mm+' mm':'–'],["s = 真实 / odo",isFinite(s)?s.toFixed(3):'–'],["侧漂",m.left_mm!=null?m.left_mm+' mm':'–'],["yaw 变化",m.dyaw_deg!=null?m.dyaw_deg+'°':'–']];
+    const res=$('res');res.replaceChildren();
+    for(const [a,b] of items){const d=document.createElement('div'),sp=document.createElement('span'),bb=document.createElement('b');sp.textContent=a;bb.textContent=b;if(a==='片段')bb.style.fontSize='16px';d.append(sp,bb);res.append(d)}
+    const f0=data.frames[0];ctl.target.set(f0[0],f0[1],.08);cam.position.set(f0[0]-.55,f0[1]-.7,.45);
+    msg.style.display='none';
+    show(0);
+  }
+
+  const gc=$('gait'),gx=gc.getContext('2d');
+  function drawGait(){
+    const w=gc.clientWidth,h=gc.clientHeight,r=devicePixelRatio||1;
+    if(gc.width!==w*r){gc.width=w*r;gc.height=h*r}
+    gx.setTransform(r,0,0,r,0,0);gx.clearRect(0,0,w,h);
+    if(!clip)return;
+    const ink=css.color,mute=getComputedStyle($('res')).color;
+    const L=44,rowH=(h-16)/6,N=clip.frames.length,sx=(w-L-8)/N;
+    gx.font='13px Inter, sans-serif';gx.textBaseline='middle';
+    for(let j=0;j<6;j++){
+      const y=8+j*rowH;gx.fillStyle=ink;gx.fillText(LEGS[j][0],8,y+rowH/2);
+      gx.globalAlpha=.85;
+      let s=-1;
+      for(let i=0;i<=N;i++){const on=i<N&&clip.frames[i][25+j];if(on&&s<0)s=i;if(!on&&s>=0){gx.fillRect(L+s*sx,y+3,(i-s)*sx,rowH-6);s=-1}}
+      gx.globalAlpha=1;
+    }
+    gx.fillStyle='#e8251a';gx.fillRect(L+k*sx-1,4,2,h-8);
+  }
+  gc.addEventListener('pointerdown',e=>{if(!clip)return;const b=gc.getBoundingClientRect();show((e.clientX-b.left-44)/((b.width-52)/clip.frames.length))});
+
+  function size(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix();drawGait()}
+  const ro=new ResizeObserver(size);ro.observe(stage);
+
+  function setPlay(p){playing=p;playB.textContent=p?'暂停':'播放';if(p&&clip&&k>=clip.frames.length-1)show(0)}
+  playB.addEventListener('click',()=>setPlay(!playing));
+  seek.addEventListener('input',()=>{setPlay(false);show(+seek.value)});
+  $('trail').addEventListener('change',()=>show(k));
+  addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;if(e.code==='Space'){e.preventDefault();setPlay(!playing)}else if(e.key==='ArrowRight'){setPlay(false);show(k+5)}else if(e.key==='ArrowLeft'){setPlay(false);show(k-5)}});
+
+  const cache={};
+  async function pick(i){
+    const [file,label]=CLIPS[i];setPlay(false);
+    try{if(!cache[file]){msg.style.display='';msg.textContent='正在加载 '+file+'…';const r=await fetch(file);if(!r.ok)throw new Error(r.status);cache[file]=await r.json()}load(cache[file],label);setPlay(true)}
+    catch(e){msg.style.display='';msg.textContent='自带片段加载不了（本地打开时是正常的），请用“打开自己导出的 JSON”。'}
+  }
+  const sel=$('clip');
+  sel.innerHTML=CLIPS.map((c,i)=>`<option value="${i}">${c[1]}</option>`).join('');
+  sel.addEventListener('change',()=>pick(+sel.value));
+  $('file').addEventListener('change',async e=>{
+    const f=e.target.files[0];if(!f)return;
+    try{load(JSON.parse(await f.text()),f.name);setPlay(true)}catch(err){msg.style.display='';msg.textContent='打不开这个文件：'+err.message}
+  });
+
+  function loop(t){
+    requestAnimationFrame(loop);
+    const dt=Math.min(.1,(t-last)/1000);last=t;
+    if(playing&&clip){
+      acc+=dt*(+$('speed').value);
+      const step=clip.meta.dt||.02;
+      if(acc>=step){const n=Math.floor(acc/step);acc-=n*step;if(k+n>=clip.frames.length-1){show(clip.frames.length-1);setPlay(false)}else show(k+n)}
+    }
+    ctl.update();renderer.render(scene,cam);
+  }
+  requestAnimationFrame(loop);
+  pick(0);
+  }
+}
+</script>
+</body>
+</html>
