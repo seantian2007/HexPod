@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Stage 2 · Calibration — HexPod Academy</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 </head>
 <body data-root="../" data-page="s2">
@@ -18,14 +18,15 @@
     <div class="eyebrow" data-i18n="eyebrow"></div>
     <h1 data-i18n="h1"></h1>
     <p class="sub" data-i18n="sub"></p>
-    <div class="mission"><span style="font-size:22px">🎯</span><div data-i18n="mission"></div></div>
-    <div class="meta"><span data-i18n="metaTime"></span><span data-i18n="metaPre"></span><span data-i18n="metaTools"></span></div>
+    <div class="mission"><div data-i18n="mission"></div></div>
+    <div class="meta"><span><b data-i18n="mlTime"></b><span data-i18n="metaTime"></span></span><span><b data-i18n="mlPre"></b><span data-i18n="metaPre"></span></span><span><b data-i18n="mlTools"></b><span data-i18n="metaTools"></span></span></div>
   </div>
   <div class="stage-canvas">
     <figure class="fig plate"><img src="../media/rk/calibration_1.jpg" loading="lazy" data-i18n-alt="heroCap" alt="">
   <figcaption><span data-i18n="heroCap"></span> <span class="credit" data-i18n="credRk"></span></figcaption></figure>
   </div>
 </header>
+<aside class="before" id="before"></aside>
 <main>
 <section>
   <h2><span class="step" data-i18n="s1step"></span><span data-i18n="s1h"></span></h2>
@@ -176,7 +177,7 @@
     <li><span class="no-">3</span><span data-i18n="cp3"></span></li>
     <li><span class="no-">4</span><span data-i18n="cp4"></span></li>
     <li class="reward"><span class="no-">★</span><span data-i18n="cpR1"></span></li>
-    <li class="reward"><span class="no-">🤖</span><span data-i18n="cpR2"></span></li>
+    <li class="reward"><span class="no-">R</span><span data-i18n="cpR2"></span></li>
   </ol>
   <div class="cta"><a class="btn" id="nbLink" href="notebook/index.html" data-keep-lang data-i18n="openNb"></a></div>
   
@@ -198,6 +199,7 @@
 </div>
 <script src="../hexview.js"></script>
 <script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
 <script src="../assets/core.js"></script>
 <script src="page.js"></script>
 </body>

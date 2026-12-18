@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Set up your computer — HexPod Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body data-root="../" data-page="setup">
+<div class="bar"><div class="in gutter"></div></div>
+
+<div class="gutter">
+<div class="wrap"><nav class="strip" id="strip" aria-label="stages"></nav></div>
+<header class="hero solo">
+  <div>
+    <div class="eyebrow" data-i18n="eyebrow"></div>
+    <h1 data-i18n="h1"></h1>
+    <p class="sub" data-i18n="sub"></p>
+    <div class="mission"><div data-i18n="mission"></div></div>
+  </div>
+</header>
+<main>
+<section>
+  <h2><span class="step" data-i18n="m_step"></span><span data-i18n="m_h"></span></h2>
+  <p data-i18n="m_p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="m_th0"></th><th data-i18n="m_th1"></th><th data-i18n="m_th2"></th><th data-i18n="m_th3"></th></tr>
+    <tr><td data-i18n="m_r0a"></td><td data-i18n="m_r0b"></td><td data-i18n="m_r0c"></td><td data-i18n="m_r0d"></td></tr>
+    <tr><td data-i18n="m_r1a"></td><td data-i18n="m_r1b"></td><td data-i18n="m_r1c"></td><td data-i18n="m_r1d"></td></tr>
+    <tr><td data-i18n="m_r2a"></td><td data-i18n="m_r2b"></td><td data-i18n="m_r2c"></td><td data-i18n="m_r2d"></td></tr>
+    <tr><td data-i18n="m_r3a"></td><td data-i18n="m_r3b"></td><td data-i18n="m_r3c"></td><td data-i18n="m_r3d"></td></tr>
+    <tr><td data-i18n="m_r4a"></td><td data-i18n="m_r4b"></td><td data-i18n="m_r4c"></td><td data-i18n="m_r4d"></td></tr>
+    <tr><td data-i18n="m_r5a"></td><td data-i18n="m_r5b"></td><td data-i18n="m_r5c"></td><td data-i18n="m_r5d"></td></tr>
+    <tr><td data-i18n="m_r6a"></td><td data-i18n="m_r6b"></td><td data-i18n="m_r6c"></td><td data-i18n="m_r6d"></td></tr>
+    <tr><td data-i18n="m_r7a"></td><td data-i18n="m_r7b"></td><td data-i18n="m_r7c"></td><td data-i18n="m_r7d"></td></tr>
+  </table></div>
+  <p data-i18n="m_p2"></p>
+</section>
+
+<section id="terminal">
+  <h2><span class="step" data-i18n="t_step"></span><span data-i18n="t_h"></span></h2>
+  <p data-i18n="t_p1"></p>
+  <pre class="cmd">cd Downloads
+ls</pre>
+  <p data-i18n="t_p2"></p>
+</section>
+
+<section id="code">
+  <h2><span class="step" data-i18n="c_step"></span><span data-i18n="c_h"></span></h2>
+  <p data-i18n="c_p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="c_th0"></th><th data-i18n="c_th1"></th><th data-i18n="c_th2"></th></tr>
+    <tr><td><code>dev-learn</code></td><td data-i18n="c_b1"></td><td data-i18n="c_b1u"></td></tr>
+    <tr><td><code>dev-code_wifi</code></td><td data-i18n="c_b2"></td><td data-i18n="c_b2u"></td></tr>
+  </table></div>
+  <p data-i18n="c_p2"></p>
+  <pre class="cmd">git clone -b dev-learn https://github.com/seantian2007/HexPod.git
+cd HexPod</pre>
+  <p data-i18n="c_p3"></p>
+  <pre class="cmd">HexPod/              <span data-i18n="c_tree0"></span>
+├── utils/           <span data-i18n="c_tree1"></span>
+├── telop.py         <span data-i18n="c_tree2"></span>
+└── learn/
+    ├── notebooks/   <span data-i18n="c_tree3"></span>
+    ├── firmware/    <span data-i18n="c_tree4"></span>
+    └── site/        <span data-i18n="c_tree5"></span></pre>
+</section>
+
+<section id="python">
+  <h2><span class="step" data-i18n="p_step"></span><span data-i18n="p_h"></span></h2>
+  <p data-i18n="p_p1"></p>
+  <ol class="steps">
+    <li data-i18n="p_s1"></li>
+    <li data-i18n="p_s2"></li>
+  </ol>
+  <pre class="cmd">python3 --version        <span data-i18n="p_c1"></span>
+py --version             <span data-i18n="p_c2"></span></pre>
+  <p data-i18n="p_p2"></p>
+  <pre class="cmd">python3 -m venv .venv
+source .venv/bin/activate          <span data-i18n="p_c3"></span>
+.venv\Scripts\activate             <span data-i18n="p_c4"></span>
+pip install numpy matplotlib marimo pyserial pygame</pre>
+  <p data-i18n="p_p3"></p>
+  <div class="robot"><span class="t" data-i18n="checkT"></span><span data-i18n="p_check"></span>
+  <pre class="cmd">python -c "import numpy, matplotlib, marimo, serial, pygame; print('ready')"</pre></div>
+</section>
+
+<section id="notebook">
+  <h2><span class="step" data-i18n="n_step"></span><span data-i18n="n_h"></span></h2>
+  <p data-i18n="n_p1"></p>
+  <div class="two">
+    <div class="card"><h3 style="margin-top:0" data-i18n="n_aH"></h3><p data-i18n="n_a"></p></div>
+    <div class="card"><h3 style="margin-top:0" data-i18n="n_bH"></h3><p data-i18n="n_b"></p>
+    <pre class="cmd">marimo edit learn/notebooks/stage1_fk.py</pre></div>
+  </div>
+  <p data-i18n="n_p2"></p>
+  <div class="robot"><span class="t" data-i18n="checkT"></span><span data-i18n="n_check"></span></div>
+</section>
+
+<section id="arduino">
+  <h2><span class="step" data-i18n="a_step"></span><span data-i18n="a_h"></span></h2>
+  <p data-i18n="a_p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="a_th0"></th><th data-i18n="a_th1"></th></tr>
+    <tr><td data-i18n="a_w1"></td><td data-i18n="a_d1"></td></tr>
+    <tr><td data-i18n="a_w2"></td><td data-i18n="a_d2"></td></tr>
+    <tr><td data-i18n="a_w3"></td><td data-i18n="a_d3"></td></tr>
+    <tr><td data-i18n="a_w4"></td><td data-i18n="a_d4"></td></tr>
+    <tr><td data-i18n="a_w5"></td><td data-i18n="a_d5"></td></tr>
+  </table></div>
+  <h3 id="nano" data-i18n="a_nanoH"></h3>
+  <ol class="steps">
+    <li data-i18n="a_n1"></li><li data-i18n="a_n2"></li><li data-i18n="a_n3"></li>
+  </ol>
+  <div class="robot"><span class="t" data-i18n="checkT"></span><span data-i18n="a_nCheck"></span></div>
+  <h3 id="esp32" data-i18n="a_espH"></h3>
+  <ol class="steps">
+    <li data-i18n="a_e1"></li><li data-i18n="a_e2"></li><li data-i18n="a_e3"></li><li data-i18n="a_e4"></li><li data-i18n="a_e5"></li>
+  </ol>
+  <pre class="cmd">https://espressif.github.io/arduino-esp32/package_esp32_index.json</pre>
+  <div class="robot"><span class="t" data-i18n="checkT"></span><span data-i18n="a_eCheck"></span></div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="a_trap"></span></div>
+</section>
+
+<section id="port">
+  <h2><span class="step" data-i18n="s_step"></span><span data-i18n="s_h"></span></h2>
+  <p data-i18n="s_p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="s_th0"></th><th data-i18n="s_th1"></th></tr>
+    <tr><td>macOS</td><td><code>/dev/cu.usbserial-0001</code>, <code>/dev/cu.SLAB_USBtoUART</code>, <code>/dev/cu.wchusbserial…</code></td></tr>
+    <tr><td>Windows</td><td><code>COM3</code>, <code>COM4</code> …</td></tr>
+    <tr><td>Linux</td><td><code>/dev/ttyUSB0</code>, <code>/dev/ttyACM0</code></td></tr>
+  </table></div>
+  <p data-i18n="s_p2"></p>
+  <pre class="cmd">self.ser.port = '/dev/cu.usbserial-0001'     # utils/link.py</pre>
+  <p data-i18n="s_p3"></p>
+</section>
+
+<section id="gamepad">
+  <h2><span class="step" data-i18n="g_step"></span><span data-i18n="g_h"></span></h2>
+  <p data-i18n="g_p1"></p>
+  <pre class="cmd">python -c "import pygame; pygame.init(); print(pygame.joystick.get_count(), 'gamepad(s)')"</pre>
+  <p data-i18n="g_p2"></p>
+</section>
+
+<section id="trouble">
+  <h2><span class="step" data-i18n="x_step"></span><span data-i18n="x_h"></span></h2>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="x_th0"></th><th data-i18n="x_th1"></th></tr>
+    <tr><td data-i18n="x_1a"></td><td data-i18n="x_1b"></td></tr>
+    <tr><td data-i18n="x_2a"></td><td data-i18n="x_2b"></td></tr>
+    <tr><td data-i18n="x_3a"></td><td data-i18n="x_3b"></td></tr>
+    <tr><td data-i18n="x_4a"></td><td data-i18n="x_4b"></td></tr>
+    <tr><td data-i18n="x_5a"></td><td data-i18n="x_5b"></td></tr>
+    <tr><td data-i18n="x_6a"></td><td data-i18n="x_6b"></td></tr>
+    <tr><td data-i18n="x_7a"></td><td data-i18n="x_7b"></td></tr>
+  </table></div>
+</section>
+</main>
+<nav class="pager" id="pager"></nav>
+<div class="sitefoot" id="sitefoot"></div>
+</div>
+<script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
+<script src="../assets/core.js"></script>
+</body>
+</html>

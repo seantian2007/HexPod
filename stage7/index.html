@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stage 7 · Real-time on ESP32 — HexPod Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body data-root="../" data-page="s7">
+<div class="bar"><div class="in gutter"></div></div>
+
+<div class="gutter">
+<div class="wrap"><nav class="strip" id="strip" aria-label="stages"></nav></div>
+<header class="hero">
+  <div>
+    <div class="eyebrow" data-i18n="eyebrow"></div>
+    <h1 data-i18n="h1"></h1>
+    <p class="sub" data-i18n="sub"></p>
+    <div class="mission"><div data-i18n="mission"></div></div>
+    <div class="meta"><span><b data-i18n="mlTime"></b><span data-i18n="metaTime"></span></span><span><b data-i18n="mlPre"></b><span data-i18n="metaPre"></span></span><span><b data-i18n="mlTools"></b><span data-i18n="metaTools"></span></span></div>
+  </div>
+  <div class="stage-canvas">
+    <figure class="fig"><canvas id="heroTl" width="640" height="420" data-i18n-aria="heroAria"></canvas>
+    <figcaption data-i18n="heroCap"></figcaption></figure>
+  </div>
+</header>
+<aside class="before" id="before"></aside>
+<main>
+<section>
+  <h2><span class="step" data-i18n="s0step"></span><span data-i18n="s0h"></span></h2>
+  <p data-i18n="s0p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 900 300" role="img" data-i18n-aria="flowAria">
+    <defs><marker id="fa7" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fk"/></marker></defs>
+    <text x="20" y="30" style="font-weight:600" data-i18n="fl_before"></text>
+    <rect x="20" y="44" width="330" height="86" rx="10" class="fb sk" stroke-width="1.5"/>
+    <text x="36" y="70" style="font-weight:600" data-i18n="fl_mac"></text>
+    <text x="36" y="94" class="m" style="font-size:12.5px">gamepad → Walker → body_ik → ik</text>
+    <text x="36" y="114" class="m" style="font-size:12.5px">→ 18 pulse widths</text>
+    <line x1="350" y1="87" x2="470" y2="87" class="sk" stroke-width="2" marker-end="url(#fa7)"/>
+    <text x="410" y="78" text-anchor="middle" class="m" style="font-size:12px">USB · 50 Hz</text>
+    <text x="410" y="106" text-anchor="middle" class="m" style="font-size:12px">≈ 90 B / frame</text>
+    <rect x="474" y="44" width="220" height="86" rx="10" class="fb sk" stroke-width="1.5"/>
+    <text x="490" y="70" style="font-weight:600" data-i18n="fl_esp"></text>
+    <text x="490" y="94" class="m" style="font-size:12.5px" data-i18n="fl_relay"></text>
+    <line x1="694" y1="87" x2="750" y2="87" class="sk" stroke-width="2" marker-end="url(#fa7)"/>
+    <rect x="754" y="44" width="126" height="86" rx="10" class="fb sk" stroke-width="1.5"/>
+    <text x="817" y="80" text-anchor="middle" style="font-weight:600">PCA9685 ×2</text>
+    <text x="817" y="104" text-anchor="middle" class="m" style="font-size:12.5px" data-i18n="fl_servos"></text>
+    <text x="20" y="182" style="font-weight:600" data-i18n="fl_after"></text>
+    <rect x="20" y="196" width="230" height="86" rx="10" class="fb sk" stroke-width="1.5"/>
+    <text x="36" y="222" style="font-weight:600" data-i18n="fl_mac2"></text>
+    <text x="36" y="246" class="m" style="font-size:12.5px" data-i18n="fl_stick"></text>
+    <line x1="250" y1="239" x2="330" y2="239" class="sk" stroke-width="2" marker-end="url(#fa7)"/>
+    <text x="290" y="230" text-anchor="middle" class="m" style="font-size:12px">20 Hz</text>
+    <text x="290" y="258" text-anchor="middle" class="m" style="font-size:12px">(vx, vy, ω)</text>
+    <rect x="334" y="196" width="400" height="86" rx="10" class="fas sa" stroke-width="2"/>
+    <text x="350" y="222" style="font-weight:600" class="a" data-i18n="fl_esp2"></text>
+    <text x="350" y="246" style="font-size:12.5px">control 50 Hz: Walker → body_ik → ik</text>
+    <text x="350" y="266" style="font-size:12.5px" data-i18n="fl_safe"></text>
+    <line x1="734" y1="239" x2="750" y2="239" class="sk" stroke-width="2" marker-end="url(#fa7)"/>
+    <rect x="754" y="196" width="126" height="86" rx="10" class="fb sk" stroke-width="1.5"/>
+    <text x="817" y="232" text-anchor="middle" style="font-weight:600">PCA9685 ×2</text>
+    <text x="817" y="256" text-anchor="middle" class="m" style="font-size:12.5px" data-i18n="fl_same"></text>
+  </svg>
+  <figcaption data-i18n="flowCap"></figcaption></figure>
+  <p data-i18n="s0p2"></p>
+  <ul class="cols">
+    <li data-i18n="why1"></li>
+    <li data-i18n="why2"></li>
+    <li data-i18n="why3"></li>
+  </ul>
+  <div class="gallery g2">
+    <figure class="fig plate"><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/d/db/Margaret_Hamilton_-_restoration.jpg/640px-Margaret_Hamilton_-_restoration.jpg" loading="lazy" data-ext alt="" data-i18n-alt="mhCap">
+  <figcaption><span data-i18n="mhCap"></span> <a class="credit" href="https://commons.wikimedia.org/wiki/File:Margaret_Hamilton_-_restoration.jpg" data-i18n="credPD"></a></figcaption></figure>
+    <figure class="fig plate"><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/7/79/Agc_view.jpg/640px-Agc_view.jpg" loading="lazy" data-ext alt="" data-i18n-alt="agcCap">
+  <figcaption><span data-i18n="agcCap"></span> <a class="credit" href="https://commons.wikimedia.org/wiki/File:Agc_view.jpg" data-i18n="credPD"></a></figcaption></figure>
+  </div>
+  <p data-i18n="s0p3"></p>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="prdstep"></span><span data-i18n="prdh"></span></h2>
+  <div class="predict">
+    <p style="margin-top:0" data-i18n="predictQ"></p>
+    <button class="reveal" type="button" data-i18n="predictBtn"></button>
+    <div class="answer" hidden><p data-i18n="predictA"></p></div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s1step"></span><span data-i18n="s1h"></span></h2>
+  <p data-i18n="s1p1"></p>
+  <table class="sym">
+    <tr><td>µs, ms</td><td data-i18n="sy_us"></td></tr>
+    <tr><td>micros()</td><td data-i18n="sy_micros"></td></tr>
+    <tr><td>T<sub>c</sub></td><td data-i18n="sy_Tc"></td></tr>
+    <tr><td>deadline</td><td data-i18n="sy_dl"></td></tr>
+    <tr><td>jitter</td><td data-i18n="sy_jit"></td></tr>
+    <tr><td>latency</td><td data-i18n="sy_lat"></td></tr>
+    <tr><td>real-time</td><td data-i18n="sy_rt"></td></tr>
+  </table>
+  <p data-i18n="s1p2"></p>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s1w"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s2step"></span><span data-i18n="s2h"></span></h2>
+  <p data-i18n="s2p1"></p>
+  <div class="two analogy"><div class="card" data-i18n="waitA"></div><div class="card" data-i18n="waitB"></div></div>
+  <p data-i18n="s2p2"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="wait" width="1100" height="360" data-i18n-aria="waitAria"></canvas>
+  <div class="pctl">
+    <div class="seg" id="waitSeg"><button type="button" data-m="a" aria-pressed="true" data-i18n="bDelay"></button><button type="button" data-m="b" aria-pressed="false" data-i18n="bAlarm"></button></div>
+    <div class="ctl" style="flex:1;min-width:220px"><label data-i18n="lWork"></label><input type="range" id="wWork" min="1" max="15" step="0.5" value="3"><output></output></div>
+    <div class="ctl" style="flex:1;min-width:220px"><label data-i18n="lHiccup"></label><input type="range" id="wHic" min="0" max="40" step="1" value="0"><output></output></div>
+  </div>
+  <div class="stats" id="waitKv"></div>
+  <p class="cap" style="padding:0 16px 12px;margin:0" data-i18n="waitCap"></p>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s2p3"></p>
+  <div class="eq">next = next + 20 000 µs<br>wait until (long)(micros() − next) ≥ 0</div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="s2trap"></span></div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s2w"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s3step"></span><span data-i18n="s3h"></span></h2>
+  <p data-i18n="s3p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 900 200" role="img" data-i18n-aria="budAria">
+    <text x="20" y="28" style="font-weight:600" data-i18n="bud_title"></text>
+    <rect x="20" y="50" width="860" height="56" rx="6" class="fb sl" stroke-width="1"/>
+    <rect x="20" y="50" width="56" height="56" class="fas sa"/>
+    <rect x="76" y="50" width="52" height="56" class="fbs sb"/>
+    <rect x="128" y="50" width="70" height="56" class="fas sa" style="opacity:.55"/>
+    <line x1="450" y1="40" x2="450" y2="118" class="sk" stroke-width="2" stroke-dasharray="5 4"/>
+    <text x="456" y="132" class="m" style="font-size:12.5px" data-i18n="bud_half"></text>
+    <line x1="878" y1="40" x2="878" y2="118" class="sk" stroke-width="2"/>
+    <text x="874" y="132" text-anchor="end" class="m" style="font-size:12.5px">20 ms</text>
+    <text x="20" y="132" class="m" style="font-size:12.5px">0</text>
+    <rect x="20" y="152" width="14" height="14" class="fas sa"/><text x="40" y="164" style="font-size:12px" data-i18n="bud_calc"></text>
+    <rect x="360" y="152" width="14" height="14" class="fbs sb"/><text x="380" y="164" style="font-size:12px" data-i18n="bud_i2c"></text>
+    <rect x="600" y="152" width="14" height="14" class="fas sa" style="opacity:.55"/><text x="620" y="164" style="font-size:12px" data-i18n="bud_bad"></text>
+    <text x="210" y="84" style="font-size:13px;font-weight:600" data-i18n="bud_ours"></text>
+  </svg>
+  <figcaption data-i18n="budCap"></figcaption></figure>
+  <p data-i18n="s3p2"></p>
+  <div class="eq">serial: 1 byte = 10 bits → 10 / 115 200 s = 86.8 µs<br>I²C: 1 byte = 9 clocks → 9 / 400 000 s = 22.5 µs</div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s3w1"></span></div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s3w2"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s4step"></span><span data-i18n="s4h"></span></h2>
+  <p data-i18n="s4p1"></p>
+  <table class="data"><tr><th></th><th>float</th><th>double</th></tr>
+    <tr><td data-i18n="fd_bits"></td><td>32</td><td>64</td></tr>
+    <tr><td data-i18n="fd_dig"></td><td>≈ 7</td><td>≈ 16</td></tr>
+    <tr><td data-i18n="fd_hw"></td><td data-i18n="fd_yes"></td><td data-i18n="fd_no"></td></tr>
+    <tr><td data-i18n="fd_py"></td><td>np.float32</td><td data-i18n="fd_pyd"></td></tr>
+  </table>
+  <p data-i18n="s4p2"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="f32" width="1100" height="340" data-i18n-aria="f32Aria"></canvas>
+  <div class="pctl">
+    <div class="ctl" style="flex:1;min-width:240px"><label data-i18n="lRun"></label><input type="range" id="fMin" min="1" max="120" step="1" value="60"><output></output></div>
+  </div>
+  <div class="stats" id="f32Kv"></div>
+  <p class="cap" style="padding:0 16px 12px;margin:0" data-i18n="f32Cap"></p>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s4p3"></p>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="s4trap"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s5step"></span><span data-i18n="s5h"></span></h2>
+  <p data-i18n="s5p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 860 260" role="img" data-i18n-aria="stAria">
+    <defs><marker id="fs7" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fk"/></marker></defs>
+    <rect x="300" y="20" width="260" height="64" rx="32" class="fas sa" stroke-width="2"/>
+    <text x="430" y="50" text-anchor="middle" class="a" style="font-weight:700">Running</text>
+    <text x="430" y="70" text-anchor="middle" style="font-size:12px" data-i18n="st_run"></text>
+    <rect x="30" y="170" width="260" height="64" rx="32" class="fbs sb" stroke-width="2"/>
+    <text x="160" y="200" text-anchor="middle" class="b" style="font-weight:700">Ready</text>
+    <text x="160" y="220" text-anchor="middle" style="font-size:12px" data-i18n="st_ready"></text>
+    <rect x="570" y="170" width="260" height="64" rx="32" class="fb sk" stroke-width="2"/>
+    <text x="700" y="200" text-anchor="middle" style="font-weight:700">Blocked</text>
+    <text x="700" y="220" text-anchor="middle" style="font-size:12px" data-i18n="st_blk"></text>
+    <path d="M180,168 C190,110 250,80 296,62" fill="none" class="sk" stroke-width="1.6" marker-end="url(#fs7)"/>
+    <text x="120" y="112" style="font-size:12px" data-i18n="st_pick"></text>
+    <path d="M330,84 C300,120 280,140 262,166" fill="none" class="sk" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#fs7)"/>
+    <text x="300" y="150" style="font-size:12px" data-i18n="st_pre"></text>
+    <path d="M562,62 C630,80 670,120 690,166" fill="none" class="sk" stroke-width="1.6" marker-end="url(#fs7)"/>
+    <text x="636" y="104" style="font-size:12px" data-i18n="st_wait"></text>
+    <path d="M568,214 C480,250 380,250 294,214" fill="none" class="sk" stroke-width="1.6" marker-end="url(#fs7)"/>
+    <text x="430" y="256" text-anchor="middle" style="font-size:12px" data-i18n="st_wake"></text>
+  </svg>
+  <figcaption data-i18n="stCap"></figcaption></figure>
+  <p data-i18n="s5p2"></p>
+  <div class="two analogy"><div class="card" data-i18n="cook1"></div><div class="card" data-i18n="cook2"></div></div>
+  <p data-i18n="s5p3"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="sched" width="1100" height="380" data-i18n-aria="schAria"></canvas>
+  <div class="pctl">
+    <div class="seg" id="schPri"><button type="button" data-p="hi" aria-pressed="true" data-i18n="bCtlHi"></button><button type="button" data-p="lo" aria-pressed="false" data-i18n="bCtlLo"></button></div>
+    <div class="seg" id="schWait"><button type="button" data-w="sleep" aria-pressed="true" data-i18n="bSleep"></button><button type="button" data-w="spin" aria-pressed="false" data-i18n="bSpin"></button></div>
+    <div class="ctl" style="flex:1;min-width:220px"><label data-i18n="lBusy"></label><input type="range" id="sBusy" min="0" max="45" step="1" value="30"><output></output></div>
+  </div>
+  <div class="stats" id="schKv"></div>
+  <p class="cap" style="padding:0 16px 12px;margin:0" data-i18n="schCap"></p>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s5p4"></p>
+  <div class="eq">xTaskCreatePinnedToCore(control, "ctl", 8192, NULL, 3, NULL, 1);<br>vTaskDelayUntil(&amp;last, pdMS_TO_TICKS(20));</div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s5w"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s6step"></span><span data-i18n="s6h"></span></h2>
+  <p data-i18n="s6p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 900 250" role="img" data-i18n-aria="raceAria">
+    <text x="20" y="28" style="font-weight:600" data-i18n="rc_t1"></text>
+    <line x1="20" y1="70" x2="440" y2="70" class="sl" stroke-width="1"/>
+    <text x="20" y="62" class="m" style="font-size:12px" data-i18n="rc_comm"></text>
+    <rect x="60" y="74" width="80" height="26" rx="4" class="fbs sb"/><text x="100" y="92" text-anchor="middle" class="b" style="font-size:12px">vx = 60</text>
+    <rect x="250" y="74" width="80" height="26" rx="4" class="fbs sb"/><text x="290" y="92" text-anchor="middle" class="b" style="font-size:12px">ω = 0</text>
+    <line x1="20" y1="140" x2="440" y2="140" class="sl" stroke-width="1"/>
+    <text x="20" y="132" class="m" style="font-size:12px" data-i18n="rc_ctl"></text>
+    <rect x="150" y="144" width="90" height="26" rx="4" class="fas sa"/><text x="195" y="162" text-anchor="middle" class="a" style="font-size:12px" data-i18n="rc_read"></text>
+    <line x1="195" y1="104" x2="195" y2="142" class="sk" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <text x="20" y="210" style="font-size:12.5px" data-i18n="rc_bad"></text>
+    <text x="470" y="28" style="font-weight:600" data-i18n="rc_t2"></text>
+    <rect x="490" y="56" width="130" height="64" rx="8" class="fbs sb" stroke-width="1.5"/>
+    <text x="555" y="80" text-anchor="middle" class="b" style="font-size:12px" data-i18n="rc_env"></text>
+    <text x="555" y="100" text-anchor="middle" style="font-size:11.5px">vx, vy, ω, mode, t</text>
+    <line x1="622" y1="88" x2="690" y2="88" class="sk" stroke-width="2"/>
+    <text x="656" y="80" text-anchor="middle" class="m" style="font-size:11px">Overwrite</text>
+    <rect x="692" y="60" width="90" height="56" rx="6" class="fb sk" stroke-width="2"/>
+    <text x="737" y="93" text-anchor="middle" style="font-size:12.5px;font-weight:600" data-i18n="rc_box"></text>
+    <line x1="737" y1="118" x2="737" y2="150" class="sk" stroke-width="2"/>
+    <text x="745" y="140" class="m" style="font-size:11px">Peek</text>
+    <rect x="672" y="152" width="130" height="40" rx="8" class="fas sa" stroke-width="1.5"/>
+    <text x="737" y="177" text-anchor="middle" class="a" style="font-size:12px" data-i18n="rc_copy"></text>
+    <text x="470" y="224" style="font-size:12.5px" data-i18n="rc_good"></text>
+  </svg>
+  <figcaption data-i18n="raceCap"></figcaption></figure>
+  <p data-i18n="s6p2"></p>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s6w"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s7step"></span><span data-i18n="s7h"></span></h2>
+  <p data-i18n="s7p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 900 240" role="img" data-i18n-aria="cheeseAria">
+    <defs><marker id="fc7" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
+    <g>
+      <rect x="160" y="40" width="34" height="150" rx="6" class="fbs sb" stroke-width="1.5"/>
+      <circle cx="177" cy="80" r="7" class="fb"/><circle cx="177" cy="150" r="9" class="fb"/>
+      <text x="177" y="214" text-anchor="middle" style="font-size:12px" data-i18n="ch1"></text>
+      <rect x="330" y="40" width="34" height="150" rx="6" class="fbs sb" stroke-width="1.5"/>
+      <circle cx="347" cy="110" r="8" class="fb"/><circle cx="347" cy="62" r="6" class="fb"/>
+      <text x="347" y="214" text-anchor="middle" style="font-size:12px" data-i18n="ch2"></text>
+      <rect x="500" y="40" width="34" height="150" rx="6" class="fbs sb" stroke-width="1.5"/>
+      <circle cx="517" cy="80" r="8" class="fb"/><circle cx="517" cy="168" r="7" class="fb"/>
+      <text x="517" y="214" text-anchor="middle" style="font-size:12px" data-i18n="ch3"></text>
+      <rect x="670" y="40" width="34" height="150" rx="6" class="fbs sb" stroke-width="1.5"/>
+      <circle cx="687" cy="130" r="7" class="fb"/>
+      <text x="687" y="214" text-anchor="middle" style="font-size:12px" data-i18n="ch4"></text>
+    </g>
+    <text x="30" y="84" style="font-size:12.5px;font-weight:600" class="a" data-i18n="ch_fault"></text>
+    <line x1="30" y1="92" x2="510" y2="80" class="sa" stroke-width="2.5" marker-end="url(#fc7)"/>
+    <text x="722" y="84" style="font-size:12px" data-i18n="ch_stop"></text>
+    <text x="722" y="140" style="font-size:12px" class="m" data-i18n="ch_servo"></text>
+  </svg>
+  <figcaption data-i18n="cheeseCap"></figcaption></figure>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="ly_h0"></th><th data-i18n="ly_h1"></th><th data-i18n="ly_h2"></th><th data-i18n="ly_h3"></th></tr>
+    <tr><td data-i18n="ly1a"></td><td data-i18n="ly1b"></td><td data-i18n="ly1c"></td><td data-i18n="ly1d"></td></tr>
+    <tr><td data-i18n="ly2a"></td><td data-i18n="ly2b"></td><td data-i18n="ly2c"></td><td data-i18n="ly2d"></td></tr>
+    <tr><td data-i18n="ly3a"></td><td data-i18n="ly3b"></td><td data-i18n="ly3c"></td><td data-i18n="ly3d"></td></tr>
+    <tr><td data-i18n="ly4a"></td><td data-i18n="ly4b"></td><td data-i18n="ly4c"></td><td data-i18n="ly4d"></td></tr>
+  </table></div>
+  <p data-i18n="s7p2"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="dead" width="1100" height="360" data-i18n-aria="deadAria"></canvas>
+  <div class="pctl">
+    <button type="button" class="toggle" id="dPlug" aria-pressed="false" data-i18n="bUnplug"></button>
+    <div class="ctl" style="flex:1;min-width:200px"><label data-i18n="lLoss"></label><input type="range" id="dLoss" min="0" max="60" step="1" value="10"><output></output></div>
+    <div class="ctl" style="flex:1;min-width:200px"><label data-i18n="lThr"></label><input type="range" id="dThr" min="60" max="1000" step="10" value="300"><output></output></div>
+  </div>
+  <div class="stats" id="deadKv"></div>
+  <p class="cap" style="padding:0 16px 12px;margin:0" data-i18n="deadCap"></p>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s7p3"></p>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s7w"></span></div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="s7trap"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s8step"></span><span data-i18n="s8h"></span></h2>
+  <p data-i18n="s8p1"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 900 300" role="img" data-i18n-aria="smAria">
+    <defs><marker id="fm7" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fk"/></marker>
+    <marker id="fm7a" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="fa"/></marker></defs>
+    <rect x="20" y="120" width="130" height="56" rx="28" class="fb sk" stroke-width="2"/><text x="85" y="153" text-anchor="middle" style="font-weight:700">RELAXED</text>
+    <rect x="220" y="120" width="140" height="56" rx="28" class="fb sk" stroke-width="2"/><text x="290" y="153" text-anchor="middle" style="font-weight:700">STANDUP</text>
+    <rect x="430" y="120" width="120" height="56" rx="28" class="fbs sb" stroke-width="2"/><text x="490" y="153" text-anchor="middle" class="b" style="font-weight:700">RUN</text>
+    <rect x="640" y="30" width="120" height="56" rx="28" class="fas sa" stroke-width="2"/><text x="700" y="63" text-anchor="middle" class="a" style="font-weight:700">HOLD</text>
+    <rect x="640" y="210" width="140" height="56" rx="28" class="fb sk" stroke-width="2"/><text x="710" y="243" text-anchor="middle" style="font-weight:700">HOMING</text>
+    <line x1="150" y1="148" x2="216" y2="148" class="sk" stroke-width="1.8" marker-end="url(#fm7)"/><text x="183" y="138" text-anchor="middle" style="font-size:11.5px" data-i18n="sm_a"></text>
+    <line x1="360" y1="148" x2="426" y2="148" class="sk" stroke-width="1.8" marker-end="url(#fm7)"/><text x="393" y="138" text-anchor="middle" style="font-size:11.5px" data-i18n="sm_up"></text>
+    <path d="M540,124 C580,90 600,70 636,62" fill="none" class="sa" stroke-width="2" marker-end="url(#fm7a)"/><text x="560" y="88" class="a" style="font-size:11.5px" data-i18n="sm_ik"></text>
+    <path d="M700,88 C700,140 700,170 706,206" fill="none" class="sk" stroke-width="1.8" marker-end="url(#fm7)"/><text x="712" y="150" style="font-size:11.5px" data-i18n="sm_hh"></text>
+    <path d="M640,238 C560,238 500,220 492,180" fill="none" class="sk" stroke-width="1.8" marker-end="url(#fm7)"/><text x="520" y="252" style="font-size:11.5px" data-i18n="sm_done"></text>
+    <text x="20" y="80" style="font-size:11.5px" class="m" data-i18n="sm_b"></text>
+    <text x="20" y="40" style="font-size:11.5px" class="m" data-i18n="sm_to"></text>
+    <text x="20" y="60" style="font-size:11.5px" class="m" data-i18n="sm_su"></text>
+  </svg>
+  <figcaption data-i18n="smCap"></figcaption></figure>
+  <ul class="cols">
+    <li data-i18n="rule1"></li>
+    <li data-i18n="rule2"></li>
+  </ul>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s9step"></span><span data-i18n="s9h"></span></h2>
+  <p data-i18n="s9p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th>Python</th><th>C++</th><th data-i18n="mod_h"></th></tr>
+    <tr><td>constants.py</td><td>geometry.h</td><td data-i18n="mod1"></td></tr>
+    <tr><td>ik.py</td><td>ik.cpp</td><td data-i18n="mod2"></td></tr>
+    <tr><td>body_ik.py</td><td>body_ik.cpp</td><td data-i18n="mod3"></td></tr>
+    <tr><td>AngleToPulse.py</td><td>servo_out.cpp</td><td data-i18n="mod4"></td></tr>
+    <tr><td>gaits.py</td><td>gait.cpp</td><td data-i18n="mod5"></td></tr>
+    <tr><td>walker.py</td><td>walker.cpp</td><td data-i18n="mod6"></td></tr>
+  </table></div>
+  <p data-i18n="s9p2"></p>
+  <div class="eq">Python % : (−0.25) % 1 = 0.75<br>C fmodf : fmodf(−0.25, 1) = −0.25</div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s9w"></span></div>
+  <div class="note"><span class="t" data-i18n="tolT"></span><span data-i18n="tolNote"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="prstep"></span><span data-i18n="prh"></span></h2>
+  <p data-i18n="prp1"></p>
+  <ol class="ladder">
+    <li><span class="no-">1</span><span data-i18n="cp1"></span></li>
+    <li><span class="no-">2</span><span data-i18n="cp2"></span></li>
+    <li><span class="no-">3</span><span data-i18n="cp3"></span></li>
+    <li><span class="no-">4</span><span data-i18n="cp4"></span></li>
+    <li class="reward"><span class="no-">★</span><span data-i18n="cpR1"></span></li>
+    <li class="reward"><span class="no-">R</span><span data-i18n="cpR2"></span></li>
+  </ol>
+  <div class="cta"><a class="btn" id="nbLink" href="notebook/index.html" data-keep-lang data-i18n="openNb"></a></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="fromBuild"></span><span data-i18n="bgh"></span></h2>
+  <p data-i18n="bgp1"></p>
+  <div class="log">
+    <div class="card"><span class="tag" data-i18n="bug1t"></span><span data-i18n="bug1"></span></div>
+    <div class="card"><span class="tag" data-i18n="bug2t"></span><span data-i18n="bug2"></span></div>
+    <div class="card"><span class="tag" data-i18n="bug3t"></span><span data-i18n="bug3"></span></div>
+    <div class="card"><span class="tag" data-i18n="bug4t"></span><span data-i18n="bug4"></span></div>
+  </div>
+</section>
+</main>
+<nav class="pager" id="pager"></nav>
+<div class="sitefoot" id="sitefoot"></div>
+</div>
+<script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
+<script src="../assets/core.js"></script>
+<script src="page.js"></script>
+</body>
+</html>

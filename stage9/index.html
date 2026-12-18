@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stage 9 · Where am I? Estimation — HexPod Academy</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;600&family=Noto+Sans+SC:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body data-root="../" data-page="s9">
+<div class="bar"><div class="in gutter"></div></div>
+
+<div class="gutter">
+<div class="wrap"><nav class="strip" id="strip" aria-label="stages"></nav></div>
+<header class="hero">
+  <div>
+    <div class="eyebrow" data-i18n="eyebrow"></div>
+    <h1 data-i18n="h1"></h1>
+    <p class="sub" data-i18n="sub"></p>
+    <div class="mission"><div data-i18n="mission"></div></div>
+    <div class="meta"><span><b data-i18n="mlTime"></b><span data-i18n="metaTime"></span></span><span><b data-i18n="mlPre"></b><span data-i18n="metaPre"></span></span><span><b data-i18n="mlTools"></b><span data-i18n="metaTools"></span></span></div>
+  </div>
+  <div class="stage-canvas">
+    <figure class="fig"><canvas id="hero9" width="640" height="480" data-i18n-aria="heroAria"></canvas>
+    <figcaption data-i18n="heroCap"></figcaption></figure>
+  </div>
+</header>
+<aside class="before" id="before"></aside>
+<main>
+<section>
+  <h2><span class="step" data-i18n="s0step"></span><span data-i18n="s0h"></span></h2>
+  <p data-i18n="s0p1"></p>
+  <p data-i18n="s0p2"></p>
+  <div class="gallery g2">
+    <figure class="fig plate"><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/a/ac/Rudolf_Kalman.jpg/480px-Rudolf_Kalman.jpg" loading="lazy" data-ext alt="" data-i18n-alt="kalCap">
+    <figcaption><span data-i18n="kalCap"></span> <a class="credit" href="https://commons.wikimedia.org/wiki/File:Rudolf_Kalman.jpg" data-i18n="credWM"></a></figcaption></figure>
+    <figure class="fig plate"><img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/f1/Apollo_DSKY_interface.svg/640px-Apollo_DSKY_interface.svg.png" loading="lazy" data-ext alt="" data-i18n-alt="dskyCap">
+    <figcaption><span data-i18n="dskyCap"></span> <a class="credit" href="https://commons.wikimedia.org/wiki/File:Apollo_DSKY_interface.svg" data-i18n="credWM"></a></figcaption></figure>
+  </div>
+  <p data-i18n="s0p3"></p>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="prdstep"></span><span data-i18n="prdh"></span></h2>
+  <div class="predict">
+    <p style="margin-top:0" data-i18n="predictQ"></p>
+    <button class="reveal" type="button" data-i18n="predictBtn"></button>
+    <div class="answer" hidden><p data-i18n="predictA"></p></div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s1step"></span><span data-i18n="s1h"></span></h2>
+  <p data-i18n="s1p1"></p>
+  <div class="eq">x = (p<sub>x</sub>, p<sub>y</sub>, ψ, s)</div>
+  <table class="sym">
+    <tr><td>p<sub>x</sub>, p<sub>y</sub></td><td data-i18n="sy_p"></td></tr>
+    <tr><td>ψ</td><td data-i18n="sy_psi"></td></tr>
+    <tr><td>s</td><td data-i18n="sy_s"></td></tr>
+    <tr><td>u<sub>t</sub></td><td data-i18n="sy_u"></td></tr>
+    <tr><td>z<sub>t</sub></td><td data-i18n="sy_z"></td></tr>
+  </table>
+  <p data-i18n="s1p2"></p>
+  <div class="eq">bel(x<sub>t</sub>) = p(x<sub>t</sub> | z<sub>1:t</sub>, u<sub>1:t</sub>)</div>
+  <p data-i18n="s1p3"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 760 250" role="img" data-i18n-aria="gaussAria">
+    <line x1="40" y1="210" x2="720" y2="210" class="sk" stroke-width="1.4"/>
+    <rect x="292" y="40" width="176" height="170" class="fbs" style="opacity:.55"/>
+    <rect x="204" y="40" width="88" height="170" class="fas" style="opacity:.35"/>
+    <rect x="468" y="40" width="88" height="170" class="fas" style="opacity:.35"/>
+    <path id="gpath" class="sa" fill="none" stroke-width="3"/>
+    <line x1="380" y1="36" x2="380" y2="214" class="sk" stroke-dasharray="4 4"/>
+    <text x="380" y="232" text-anchor="middle" style="font-size:13px">μ</text>
+    <text x="292" y="232" text-anchor="middle" style="font-size:12px">μ − σ</text>
+    <text x="468" y="232" text-anchor="middle" style="font-size:12px">μ + σ</text>
+    <text x="204" y="232" text-anchor="middle" style="font-size:12px">μ − 2σ</text>
+    <text x="556" y="232" text-anchor="middle" style="font-size:12px">μ + 2σ</text>
+    <text x="380" y="30" text-anchor="middle" class="b" style="font-size:12px" data-i18n="g68"></text>
+    <text x="600" y="90" class="a" style="font-size:12px" data-i18n="g95"></text>
+  </svg>
+  <figcaption data-i18n="gaussCap"></figcaption></figure>
+  <div class="eq">N(μ, σ²):&nbsp;&nbsp;p(x) = 1 / (√(2π) σ) · exp(−(x − μ)² / (2σ²))</div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s2step"></span><span data-i18n="s2h"></span></h2>
+  <p data-i18n="s2p1"></p>
+  <div class="two analogy"><div class="card" data-i18n="bfA"></div><div class="card" data-i18n="bfB"></div></div>
+  <div class="eq"><b>predict</b>&nbsp;&nbsp;bel⁻(x<sub>t</sub>) = ∫ p(x<sub>t</sub> | u<sub>t</sub>, x<sub>t−1</sub>) · bel(x<sub>t−1</sub>) dx<sub>t−1</sub><br><b>update</b>&nbsp;&nbsp;&nbsp;bel(x<sub>t</sub>) = η · p(z<sub>t</sub> | x<sub>t</sub>) · bel⁻(x<sub>t</sub>)</div>
+  <table class="sym">
+    <tr><td>p(x<sub>t</sub> | u<sub>t</sub>, x<sub>t−1</sub>)</td><td data-i18n="sy_motion"></td></tr>
+    <tr><td>p(z<sub>t</sub> | x<sub>t</sub>)</td><td data-i18n="sy_meas"></td></tr>
+    <tr><td>η</td><td data-i18n="sy_eta"></td></tr>
+  </table>
+  <p data-i18n="s2p2"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="bayes" width="1100" height="380" data-i18n-aria="bayesAria"></canvas>
+  <div class="pctl">
+    <button type="button" class="toggle" id="bStep" aria-pressed="false" data-i18n="bStep"></button>
+    <button type="button" class="toggle" id="bProbe" aria-pressed="false" data-i18n="bProbe"></button>
+    <button type="button" class="toggle" id="bReset" aria-pressed="false" data-i18n="bReset"></button>
+    <div class="ctl" style="flex:1;min-width:300px;grid-template-columns:auto 1fr 4em"><label data-i18n="lHit"></label><input type="range" id="bHit" min="0.55" max="0.99" step="0.01" value="0.9"><output></output></div>
+  </div>
+  <div class="stats" id="bayesKv"></div>
+  <figcaption data-i18n="bayesCap"></figcaption>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s2p3"></p>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="s2trap"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s3step"></span><span data-i18n="s3h"></span></h2>
+  <p data-i18n="s3p1"></p>
+  <h3 data-i18n="s3hp"></h3>
+  <p data-i18n="s3p2"></p>
+  <div class="eq">μ⁻ = μ + u&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;P⁻ = P + Q</div>
+  <h3 data-i18n="s3hu"></h3>
+  <p data-i18n="s3p3"></p>
+  <div class="eq">K = P⁻ / (P⁻ + R)<br>μ = μ⁻ + K · (z − μ⁻)<br>P = (1 − K) · P⁻&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;(equivalently 1/P = 1/P⁻ + 1/R)</div>
+  <table class="sym">
+    <tr><td>μ, P</td><td data-i18n="sy_muP"></td></tr>
+    <tr><td>μ⁻, P⁻</td><td data-i18n="sy_bar"></td></tr>
+    <tr><td>Q</td><td data-i18n="sy_Q"></td></tr>
+    <tr><td>z, R</td><td data-i18n="sy_zR"></td></tr>
+    <tr><td>r = z − μ⁻</td><td data-i18n="sy_r"></td></tr>
+    <tr><td>K</td><td data-i18n="sy_K"></td></tr>
+  </table>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s3w"></span></div>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="kf1" width="1100" height="360" data-i18n-aria="kf1Aria"></canvas>
+  <div class="pctl">
+    <div class="ctl" style="flex:1;min-width:260px;grid-template-columns:auto 1fr 5em"><label>σ⁻</label><input type="range" id="kSp" min="1" max="40" step="0.5" value="20.6"><output></output></div>
+    <div class="ctl" style="flex:1;min-width:260px;grid-template-columns:auto 1fr 5em"><label>z</label><input type="range" id="kZ" min="-60" max="60" step="1" value="12"><output></output></div>
+    <div class="ctl" style="flex:1;min-width:260px;grid-template-columns:auto 1fr 5em"><label>√R</label><input type="range" id="kR" min="1" max="40" step="0.5" value="3"><output></output></div>
+  </div>
+  <div class="stats" id="kf1Kv"></div>
+  <figcaption data-i18n="kf1Cap"></figcaption>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s3p4"></p>
+  <h3 data-i18n="s3hg"></h3>
+  <p data-i18n="s3p5"></p>
+  <div class="eq">S = P⁻ + R&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;gate:&nbsp;&nbsp;|r| / √S&nbsp;&nbsp;&gt; 2.7&nbsp;&nbsp;→&nbsp;&nbsp;“this measurement does not fit the model”</div>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s3w2"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s4step"></span><span data-i18n="s4h"></span></h2>
+  <p data-i18n="s4p1"></p>
+  <div class="eq">Σ = [ σ<sub>x</sub>²&nbsp;&nbsp;&nbsp;σ<sub>xy</sub> ;&nbsp;&nbsp;σ<sub>xy</sub>&nbsp;&nbsp;&nbsp;σ<sub>y</sub>² ]</div>
+  <p data-i18n="s4p2"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 760 230" role="img" data-i18n-aria="ellAria">
+    <g transform="translate(130 115)"><ellipse rx="80" ry="80" class="fbs sb" stroke-width="2"/><circle r="4" class="fk"/></g>
+    <g transform="translate(380 115)"><ellipse rx="110" ry="40" class="fbs sb" stroke-width="2"/><circle r="4" class="fk"/></g>
+    <g transform="translate(630 115) rotate(-35)"><ellipse rx="105" ry="35" class="fbs sb" stroke-width="2"/><circle r="4" class="fk"/></g>
+    <text x="130" y="222" text-anchor="middle" style="font-size:12px" data-i18n="el1"></text>
+    <text x="380" y="222" text-anchor="middle" style="font-size:12px" data-i18n="el2"></text>
+    <text x="630" y="222" text-anchor="middle" style="font-size:12px" data-i18n="el3"></text>
+  </svg>
+  <figcaption data-i18n="ellCap"></figcaption></figure>
+  <p data-i18n="s4p3"></p>
+  <div class="eq"><b>predict</b>&nbsp;&nbsp;μ⁻ = F μ + B u&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Σ⁻ = F Σ Fᵀ + Q<br><b>update</b>&nbsp;&nbsp;&nbsp;S = H Σ⁻ Hᵀ + R&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;K = Σ⁻ Hᵀ S⁻¹<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;μ = μ⁻ + K (z − H μ⁻)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Σ = (I − K H) Σ⁻</div>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="mt_h0"></th><th data-i18n="mt_h1"></th><th data-i18n="mt_h2"></th></tr>
+    <tr><td>F</td><td>n × n</td><td data-i18n="mt_F"></td></tr>
+    <tr><td>u, B</td><td>k × 1, n × k</td><td data-i18n="mt_B"></td></tr>
+    <tr><td>Q</td><td>n × n</td><td data-i18n="mt_Q"></td></tr>
+    <tr><td>H</td><td>m × n</td><td data-i18n="mt_H"></td></tr>
+    <tr><td>R</td><td>m × m</td><td data-i18n="mt_R"></td></tr>
+    <tr><td>K</td><td>n × m</td><td data-i18n="mt_K"></td></tr>
+  </table></div>
+  <p data-i18n="s4p4"></p>
+  <div class="worked"><span class="t" data-i18n="workedT"></span><span data-i18n="s4w"></span></div>
+  <p data-i18n="s4p5"></p>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s5step"></span><span data-i18n="s5h"></span></h2>
+  <p data-i18n="s5p1"></p>
+  <div class="eq">p<sub>x</sub>′ = p<sub>x</sub> + s · (d<sub>x</sub> cos ψ − d<sub>y</sub> sin ψ)<br>p<sub>y</sub>′ = p<sub>y</sub> + s · (d<sub>x</sub> sin ψ + d<sub>y</sub> cos ψ)<br>ψ′ = ψ + Δψ&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;s′ = s</div>
+  <p data-i18n="s5p2"></p>
+  <div class="eq eqm"><span class="eqt">F = ∂f/∂x =</span><span class="mtx" style="--c:4"><span>1</span><span>0</span><span>−s·d<sub>x</sub>·sin ψ</span><span>d<sub>x</sub>·cos ψ</span><span>0</span><span>1</span><span>s·d<sub>x</sub>·cos ψ</span><span>d<sub>x</sub>·sin ψ</span><span>0</span><span>0</span><span>1</span><span>0</span><span>0</span><span>0</span><span>0</span><span>1</span></span><span class="eqt">(walking straight, d<sub>y</sub> = 0)</span></div>
+  <p data-i18n="s5p3"></p>
+  <figure class="fig">
+  <svg class="sv" viewBox="0 0 760 250" role="img" data-i18n-aria="colAria">
+    <circle cx="80" cy="190" r="6" class="fk"/>
+    <line x1="80" y1="190" x2="400" y2="190" class="sk" stroke-width="2"/>
+    <circle cx="400" cy="190" r="7" class="fa"/>
+    <line x1="80" y1="190" x2="395" y2="134" class="sb" stroke-width="2" stroke-dasharray="6 4"/>
+    <circle cx="395" cy="134" r="6" class="fb"/>
+    <path d="M 400 190 A 320 320 0 0 0 395 134" fill="none" class="sb" stroke-width="2.5"/>
+    <text x="300" y="120" class="b" style="font-size:12px" data-i18n="col3"></text>
+    <line x1="400" y1="190" x2="470" y2="190" class="sg" stroke-width="5"/>
+    <circle cx="470" cy="190" r="6" class="fg"/>
+    <text x="420" y="220" class="g" style="font-size:12px" data-i18n="col4"></text>
+    <text x="80" y="220" style="font-size:12px" data-i18n="colStart"></text>
+    <text x="520" y="60" style="font-size:12.5px;font-weight:600" data-i18n="colT"></text>
+    <text x="520" y="86" class="b" style="font-size:12px" data-i18n="colL1"></text>
+    <text x="520" y="108" class="b" style="font-size:12px" data-i18n="colL2"></text>
+    <text x="520" y="138" class="g" style="font-size:12px" data-i18n="colL3"></text>
+    <text x="520" y="160" class="g" style="font-size:12px" data-i18n="colL4"></text>
+  </svg>
+  <figcaption data-i18n="colCap"></figcaption></figure>
+  <p data-i18n="s5p4"></p>
+  <div class="eq">side probe of a wall along y = 0:&nbsp;&nbsp;&nbsp;h(x) = p<sub>y</sub>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;H = [ 0&nbsp;&nbsp;1&nbsp;&nbsp;0&nbsp;&nbsp;0 ]<br>front probe of a wall at x = X:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;h(x) = X − p<sub>x</sub>&nbsp;&nbsp;&nbsp;H = [ −1&nbsp;&nbsp;0&nbsp;&nbsp;0&nbsp;&nbsp;0 ]</div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s6step"></span><span data-i18n="s6h"></span></h2>
+  <p data-i18n="s6p1"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="ob_h0"></th><th data-i18n="ob_h1"></th><th data-i18n="ob_h2"></th></tr>
+    <tr><td data-i18n="ob1a"></td><td data-i18n="ob1b"></td><td data-i18n="ob1c"></td></tr>
+    <tr><td data-i18n="ob2a"></td><td data-i18n="ob2b"></td><td data-i18n="ob2c"></td></tr>
+    <tr><td data-i18n="ob3a"></td><td data-i18n="ob3b"></td><td data-i18n="ob3c"></td></tr>
+    <tr><td data-i18n="ob4a"></td><td data-i18n="ob4b"></td><td data-i18n="ob4c"></td></tr>
+    <tr><td data-i18n="ob5a"></td><td data-i18n="ob5b"></td><td data-i18n="ob5c"></td></tr>
+  </table></div>
+  <p data-i18n="s6p2"></p>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s7step"></span><span data-i18n="s7h"></span></h2>
+  <p data-i18n="s7p1"></p>
+  <ol>
+    <li data-i18n="pf1"></li>
+    <li data-i18n="pf2"></li>
+    <li data-i18n="pf3"></li>
+  </ol>
+  <div class="eq">w<sup>[i]</sup> ∝ w<sup>[i]</sup> · p(z | x<sup>[i]</sup>)&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;N<sub>eff</sub> = 1 / Σ<sub>i</sub> (w<sup>[i]</sup>)²</div>
+  <p data-i18n="s7p2"></p>
+</section>
+</main>
+<div class="wide card panel">
+  <canvas id="ekf" width="1100" height="440" data-i18n-aria="ekfAria"></canvas>
+  <div class="pctl">
+    <button type="button" class="toggle" id="eWalk" aria-pressed="false" data-i18n="eWalk"></button>
+    <button type="button" class="toggle" id="eSide" aria-pressed="false" data-i18n="eSide"></button>
+    <button type="button" class="toggle" id="eStrafe" aria-pressed="false" data-i18n="eStrafe"></button>
+    <button type="button" class="toggle" id="eFront" aria-pressed="false" data-i18n="eFront"></button>
+    <button type="button" class="toggle" id="eReset" aria-pressed="false" data-i18n="bReset"></button>
+  </div>
+  <div class="pctl">
+    <div class="seg" id="eView"><button type="button" data-m="ekf" aria-pressed="false" data-i18n="vEkf"></button><button type="button" data-m="pf" aria-pressed="false" data-i18n="vPf"></button><button type="button" data-m="both" aria-pressed="true" data-i18n="vBoth"></button></div>
+    <div class="seg" id="eGyro"><button type="button" data-m="on" aria-pressed="true" data-i18n="gOn"></button><button type="button" data-m="off" aria-pressed="false" data-i18n="gOff"></button></div>
+  </div>
+  <div class="stats" id="ekfKv"></div>
+  <figcaption data-i18n="ekfCap"></figcaption>
+</div>
+<main>
+<section style="padding-top:0">
+  <p data-i18n="s7p3"></p>
+  <div class="tablewrap"><table class="data">
+    <tr><th data-i18n="cmp_h0"></th><th>EKF</th><th>PF</th></tr>
+    <tr><td data-i18n="cmp1a"></td><td data-i18n="cmp1b"></td><td data-i18n="cmp1c"></td></tr>
+    <tr><td data-i18n="cmp2a"></td><td data-i18n="cmp2b"></td><td data-i18n="cmp2c"></td></tr>
+    <tr><td data-i18n="cmp3a"></td><td data-i18n="cmp3b"></td><td data-i18n="cmp3c"></td></tr>
+    <tr><td data-i18n="cmp4a"></td><td data-i18n="cmp4b"></td><td data-i18n="cmp4c"></td></tr>
+  </table></div>
+  <div class="trap"><span class="t" data-i18n="trapT"></span><span data-i18n="s7trap"></span></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="s8step"></span><span data-i18n="s8h"></span></h2>
+  <p data-i18n="s8p1"></p>
+  <div class="two analogy">
+    <div class="card" data-i18n="fr1"></div>
+    <div class="card" data-i18n="fr2"></div>
+    <div class="card" data-i18n="fr3"></div>
+    <div class="card" data-i18n="fr4"></div>
+  </div>
+  <p data-i18n="s8p2"></p>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="prstep"></span><span data-i18n="prh"></span></h2>
+  <p data-i18n="prp1"></p>
+  <ol class="ladder">
+    <li><span class="no-">1</span><span data-i18n="cp1"></span></li>
+    <li><span class="no-">2</span><span data-i18n="cp2"></span></li>
+    <li><span class="no-">3</span><span data-i18n="cp3"></span></li>
+    <li><span class="no-">4</span><span data-i18n="cp4"></span></li>
+    <li class="reward"><span class="no-">★</span><span data-i18n="cpR1"></span></li>
+    <li class="reward"><span class="no-">R</span><span data-i18n="cpR2"></span></li>
+  </ol>
+  <div class="cta"><a class="btn" id="nbLink" href="notebook/index.html" data-keep-lang data-i18n="openNb"></a></div>
+</section>
+
+<section>
+  <h2><span class="step" data-i18n="fromBuild"></span><span data-i18n="bgh"></span></h2>
+  <p data-i18n="bgp1"></p>
+  <div class="log">
+    <div class="card"><span class="tag" data-i18n="bug1t"></span><span data-i18n="bug1"></span></div>
+    <div class="card"><span class="tag" data-i18n="bug2t"></span><span data-i18n="bug2"></span></div>
+    <div class="card"><span class="tag" data-i18n="bug3t"></span><span data-i18n="bug3"></span></div>
+  </div>
+</section>
+</main>
+<nav class="pager" id="pager"></nav>
+<div class="sitefoot" id="sitefoot"></div>
+</div>
+<script src="i18n.js"></script>
+<script src="../assets/before.js"></script>
+<script src="../assets/core.js"></script>
+<script src="page.js"></script>
+</body>
+</html>
