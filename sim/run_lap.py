@@ -39,7 +39,12 @@ def main():
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--nominal', action='store_true', help='MuJoCo: no randomized parameters')
     ap.add_argument('--speed', type=float, default=20.0, help='max simulated seconds per real second')
+    ap.add_argument('--bias', default=None, help='MuJoCo: json with the fitted bias model (sim/fit_cma.py)')
+    ap.add_argument('--gait', default='ripple')
+    ap.add_argument('--rot', type=float, default=0.0,
+                    help='rotate the course by this many deg (the carpet friction axes stay on world x / y)')
     a, rest = ap.parse_known_args()
+    rest = rest + ['--gait', a.gait]
 
     os.chdir(ROOT)
     sys.path.insert(0, ROOT)
@@ -50,15 +55,21 @@ def main():
     from .harness import make_link
 
     walls, heights, tr = course_walls(a.course)
-    kw = {}
+    cr, sr = math.cos(math.radians(a.rot)), math.sin(math.radians(a.rot))
+    rot = lambda p: (cr * p[0] - sr * p[1], sr * p[0] + cr * p[1])
+    walls = [(rot(p), rot(q)) for p, q in walls]
+    kw = {'gait': a.gait}
     if a.kind == 'mj':
         kw['randomize'] = not a.nominal
+        if a.bias:
+            kw['bias'] = json.load(open(a.bias))['params']
     else:
         kw['slip'] = lambda h: 10.0
     link, clock = make_link(a.kind, walls=walls, heights=heights, seed=a.seed, max_speed=a.speed, **kw)
     st = tr['start']
     if a.kind == 'mj':
-        link.place(10 * st['from_prev_wall_cm'], -10 * st['from_wall_cm'], st['nose_toward_wall_deg'])
+        sx, sy = rot((10 * st['from_prev_wall_cm'], -10 * st['from_wall_cm']))
+        link.place(sx, sy, st['nose_toward_wall_deg'] + a.rot)
     else:
         link.X, link.Y, link.yaw = 10 * st['from_prev_wall_cm'], -10 * st['from_wall_cm'], st['nose_toward_wall_deg']
         link.turn_shift = _R.turn_shift

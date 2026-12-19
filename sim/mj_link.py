@@ -24,12 +24,16 @@ IMU_BIAS = (0.02, 0.51)            # m/s^2, like the real board (kin_link BX, BY
 
 class MjLink(kin_link.SimLink):
     def __init__(self, clock, walls, heights=None, seed=1, gait='ripple', randomize=True,
-                 gyro_drift_dpm=None, **sim_kw):
+                 gyro_drift_dpm=None, bias=None, **sim_kw):
         # not SimLink.__init__: that starts the kinematic integrator
         self.clock = clock
         self.w = kin_link.World(seed=seed, walls=walls, heights=heights)   # probe geometry + rng
         rng = np.random.default_rng(seed) if randomize else None
-        self.sim = HexSim(gait, walls=walls, heights=heights, randomize=rng, **sim_kw)
+        if bias is not None:        # the fitted bias model of this robot (sim/fit_bias.py), no randomization
+            from .fit_bias import make_sim
+            self.sim = make_sim(gait, bias, walls=walls, heights=heights, place_tripod=False)
+        else:
+            self.sim = HexSim(gait, walls=walls, heights=heights, randomize=rng, **sim_kw)
         self.gyro_drift = gyro_drift_dpm if gyro_drift_dpm is not None else (
             float(rng.uniform(-1.2, 1.2)) if rng is not None else 0.0)        # deg/min, real 0.7-1.2
         self.sim.params['gyro_drift_dpm'] = self.gyro_drift

@@ -63,14 +63,22 @@ def yaw_of(quat):
     return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
 
 
-def build_model(model_path=MODEL_PATH, walls=None, wall_t=20.0, wall_h=150.0, heights=None):
+def build_model(model_path=MODEL_PATH, walls=None, wall_t=20.0, wall_h=150.0, heights=None, aniso=None):
     """The robot model, plus walls as boxes if given. walls: [((x0, y0), (x1, y1)), ...] in mm, world
     frame; each box sits on the LEFT of its segment's direction (the course files put the room on
     the right, the robot walks with the wall on its left). heights: {wall index: mm}."""
-    if not walls:
+    if not walls and not aniso:
         return mujoco.MjModel.from_xml_path(model_path)
     spec = mujoco.MjSpec.from_file(model_path)
-    for i, ((x0, y0), (x1, y1)) in enumerate(walls):
+    if aniso:      # (mu1, mu2): explicit foot-floor contact pairs with two tangential friction coefficients
+        for leg in LEGS:
+            pr = spec.add_pair()
+            pr.geomname1, pr.geomname2 = f'{leg}_foot', 'floor'
+            pr.condim = 3
+            pr.friction = [aniso[0], aniso[1], 0.005, 0.0001, 0.0001]
+            pr.solref = [0.005, 1]
+            pr.solimp = [0.95, 0.99, 0.001, 0.5, 2]
+    for i, ((x0, y0), (x1, y1)) in enumerate(walls or []):
         L = math.hypot(x1 - x0, y1 - y0)
         if L < 1e-6:
             continue
@@ -104,10 +112,11 @@ RANDOM_RANGES = {
 
 class HexSim:
     def __init__(self, gait='ripple', model_path=MODEL_PATH, friction=None, kp=None, seed=0,
-                 walls=None, heights=None, randomize=None, slope_deg=0.0, slope_dir_deg=0.0, backlash_deg=None):
+                 walls=None, heights=None, randomize=None, slope_deg=0.0, slope_dir_deg=0.0, backlash_deg=None,
+                 aniso=None):
         """randomize: a numpy Generator -> draw friction, kp, zero errors and deadband from
         RANDOM_RANGES (explicit friction / kp still win). self.params holds what was used."""
-        self.model = build_model(model_path, walls, heights=heights)
+        self.model = build_model(model_path, walls, heights=heights, aniso=aniso)
         m = self.model
         r = randomize
         self.params = {
@@ -226,6 +235,14 @@ class HexSim:
             move = np.abs(tgt - q) > db
             self.servo = np.where(move, tgt, self.servo)
             tgt = self.servo
+        vmax = self.params.get('servo_vmax')          # servo slew limit under load, deg/s (None = ideal)
+        if vmax:
+            step = math.radians(vmax) * DT
+            self.slew = getattr(self, 'slew', None)
+            if self.slew is None:
+                self.slew = tgt.copy()
+            self.slew = self.slew + np.clip(tgt - self.slew, -step, step)
+            tgt = self.slew
         bl = np.radians(np.tile(np.atleast_1d(self.params['backlash_deg']), 18)[:18]
                         if np.size(self.params['backlash_deg']) in (1, 3) else self.params['backlash_deg']) / 2
         if np.any(bl > 0):                                    # gear play: no torque while the joint is inside the gap
