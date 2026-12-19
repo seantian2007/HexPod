@@ -37,8 +37,8 @@ def body_err(p0, p1, kind, amount):
     return [fwd - cmd[0], left - cmd[1], dyaw - cmd[2]]
 
 
-def run_robot(gait, seed, kind='mj', reps=2):
-    link, clock = make_link(kind, walls=None, seed=seed, gait=gait)
+def run_robot(gait, seed, kind='mj', reps=2, speed=40.0):
+    link, clock = make_link(kind, walls=None, seed=seed, gait=gait, max_speed=speed)
     bot = Robot(link, record=False, gait=gait)
     clock.sleep(1.0)
     out = []
@@ -89,13 +89,14 @@ def main():
         for seed in range(a.n):
             r, p = run_robot(gait, seed + 1, a.kind, a.reps)
             rows += [dict(x, seed=seed + 1) for x in r]
+            print(f'  {gait} robot {seed + 1}/{a.n} done', flush=True)
             params.append(p)
         allres[gait] = dict(summary=summarize(rows), rows=rows, params=params)
         print(f'\n== {gait} ({a.n} robots x {a.reps}); error = true - commanded, body frame: along mm, left mm, yaw deg')
         for k, v in allres[gait]['summary'].items():
             sd = v['sd'] or [float('nan')] * 3
             print(f'  {k:12s} mean ({v["mean"][0]:+6.1f}, {v["mean"][1]:+6.1f}, {v["mean"][2]:+5.2f})'
-                  f'   sd ({sd[0]:5.1f}, {sd[1]:5.1f}, {sd[2]:4.2f})')
+                  f'   sd ({sd[0]:5.1f}, {sd[1]:5.1f}, {sd[2]:4.2f})', flush=True)
     if a.out:
         os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
         json.dump(allres, open(a.out, 'w'), indent=1)

@@ -95,12 +95,16 @@ RANDOM_RANGES = {
     'kp': (12.0, 30.0),           # servo gain N m/rad
     'zero_sd_deg': 1.5,           # per-joint zero error (calibration residual), deg, normal sd
     'deadband_deg': (0.0, 1.0),   # servo deadband: no correction for errors smaller than this
+    'backlash_deg': (0.0, 1.0),   # gear play (total): the horn moves freely this much around the servo
+                                  # target. Sean, Dec 18: pushing a toe fore/aft moves it ~10 mm (~3.6 deg
+                                  # of coxa at ~160 mm reach) before the robot slides. 2-4 deg everywhere shortens walks by 35-70 mm,
+                                  # which the Dec 18 video does not show, so the default range stays small
 }
 
 
 class HexSim:
     def __init__(self, gait='ripple', model_path=MODEL_PATH, friction=None, kp=None, seed=0,
-                 walls=None, heights=None, randomize=None, slope_deg=0.0, slope_dir_deg=0.0):
+                 walls=None, heights=None, randomize=None, slope_deg=0.0, slope_dir_deg=0.0, backlash_deg=None):
         """randomize: a numpy Generator -> draw friction, kp, zero errors and deadband from
         RANDOM_RANGES (explicit friction / kp still win). self.params holds what was used."""
         self.model = build_model(model_path, walls, heights=heights)
@@ -111,6 +115,8 @@ class HexSim:
             'kp': kp if kp is not None else (r.uniform(*RANDOM_RANGES['kp']) if r is not None else None),
             'zero_deg': (r.normal(0, RANDOM_RANGES['zero_sd_deg'], 18) if r is not None else np.zeros(18)),
             'deadband_deg': (r.uniform(*RANDOM_RANGES['deadband_deg']) if r is not None else 0.0),
+            'backlash_deg': backlash_deg if backlash_deg is not None else
+                            (r.uniform(*RANDOM_RANGES['backlash_deg']) if r is not None else 0.0),
         }
         friction, kp = self.params['friction'], self.params['kp']
         if friction is not None:                      # sliding friction of feet and floor
@@ -220,8 +226,15 @@ class HexSim:
             move = np.abs(tgt - q) > db
             self.servo = np.where(move, tgt, self.servo)
             tgt = self.servo
-        self.data.ctrl[:] = tgt
-        for _ in range(self.n_sub):
-            mujoco.mj_step(self.model, self.data)
+        bl = np.radians(np.tile(np.atleast_1d(self.params['backlash_deg']), 18)[:18]
+                        if np.size(self.params['backlash_deg']) in (1, 3) else self.params['backlash_deg']) / 2
+        if np.any(bl > 0):                                    # gear play: no torque while the joint is inside the gap
+            for _ in range(self.n_sub):
+                self.data.ctrl[:] = np.clip(self.data.qpos[7:25], tgt - bl, tgt + bl)
+                mujoco.mj_step(self.model, self.data)
+        else:
+            self.data.ctrl[:] = tgt
+            for _ in range(self.n_sub):
+                mujoco.mj_step(self.model, self.data)
         self.t += DT
         return cmd

@@ -52,7 +52,7 @@ def install(clock, root):
     n = 0
     for mod in list(sys.modules.values()):
         f = getattr(mod, '__file__', None) or ''
-        if f.startswith(root) and getattr(mod, 'time', None) is _rt:
+        if f.startswith(root) and (getattr(mod, 'time', None) is _rt or isinstance(getattr(mod, 'time', None), VClock)):
             mod.time = clock
             n += 1
     return n
