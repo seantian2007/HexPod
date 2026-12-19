@@ -443,6 +443,10 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             d = math.radians(fr.yaw[t - 1] - y0)
             c, s = math.cos(d), math.sin(d)
             walking = abs(F['vx'][t]) > 1e-3 or abs(bx) > abs(by)
+            if flag('ROTD') and walking and bx > 0:   # motion keeps the commanded length, steered along the heading
+                bx, by = math.hypot(bx, by), 0.0
+            if ENV.get('BE_CALLC') and F['vx'][t] > 1e-3 and F['vx'][t - 1] <= 1e-3:
+                bx += float(ENV['BE_CALLC'])           # fixed extra travel per forward walk call (mm)
             if SIMT is not None and (abs(bx) > 1e-6 or abs(by) > 1e-6):
                 Rm_ = np.array([[c, -s], [s, c]])
                 mu_, cv_ = sim_move(SIMT, bx, by) if (walking or abs(bx) >= abs(by)) else sim_move(SIMT, 0.0, by)
@@ -770,7 +774,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
-    return G, x0, dict(P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
+    return G, x0, dict(LF=LF, P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
                        segs=segs, shift_r=shift_r, SHB=SHB, SHS=SHS), info
 
 
@@ -805,7 +809,7 @@ def report_one(name, G, x0, V, info, truth, verbose):
     if ENV.get('SHDBG'):
         print(f"  [{name}] shift single {x[V['SHB']].round(1)} stepped {x[V['SHS']].round(1)} sback {x[V['SB']]:.3f}")
     res = dict(ablation=name, cost=round(cost, 1), n_factors=info['n_factors'], n_cal=info['n_cal'],
-               n_slope=info['n_slope'], scales={str(w): round(float(x[i]), 4) for w, i in V['S'].items()})
+               n_slope=info['n_slope'], scales={str(w): round(float(x[i]), 4) for w, i in V['S'].items()}, call_gain_mm=round(-float(x[V['LF']]), 2))
     lp = lap(x, V)
     if lp is None:
         res['error'] = 'no closed polygon of walls'
