@@ -204,10 +204,13 @@ class HexSim:
         return self.walker.stopped
 
     # ---- one 20 ms frame, same order as hexapod.ino ---------------------------------
-    def frame(self, lx=0.0, ly=0.0, rx=0.0):
+    def frame(self, lx=0.0, ly=0.0, rx=0.0, override=None):
+        """override = (leg index, (x, y, z) mm body frame): that foot goes there instead (wall probes)."""
         cmd = self.shaper.shape(lx, ly, rx)
         was_stopped = self.walker.stopped
         feet = self.walker.step(cmd[0], cmd[1], cmd[2], DT)
+        if override is not None:
+            feet[override[0]] = override[1]
 
         th, status = body_ik(np.zeros(6), feet)
         th = th.flatten()

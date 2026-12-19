@@ -20,6 +20,90 @@ from . import kin_link
 from .hexsim import HexSim, DT
 
 IMU_BIAS = (0.02, 0.51)            # m/s^2, like the real board (kin_link BX, BY)
+PHYS_PROBE = os.environ.get('SIM_PHYS_PROBE', '0') not in ('0', '')
+PROBE_FN = float(os.environ.get('SIM_PROBE_FN', '3.0'))     # N: toe-wall contact force taken as "contact"
+                                                             # (the real one is a 150 mA current rise)
+
+
+class ProbeMotion:
+    """The probing toe's path, frame by frame, like hexapod.ino's probe state machine: lift (with the
+    A/P/G/S pre-shift), go out until the leg's joint torque rises PROBE_TAU above its free-air level for
+    2 frames (or max_mm), come back, lower. Feet in the standing body frame (mm), legs R1 R2 R3 L1 L2 L3."""
+    DEFAULT = {4: (0.0, 260.38, -89.5), 3: (225.48, 130.19, -89.5), 5: (-225.48, 130.19, -89.5),
+               2: (-225.48, -130.19, -89.5)}
+
+    def __init__(self, side, max_mm, lift_mm, reach=None):
+        leg = {'L': 4, 'A': 4, 'P': 4, 'S': 4, 'F': 3, 'G': 3, 'R': 5, 'B': 2}[side]
+        x0, y0, z0 = self.DEFAULT[leg]
+        self.leg, self.p0 = leg, np.array([x0, y0, z0])
+        pre = {'A': (60, 0), 'P': (-60, 0), 'S': (20, 0)}.get(side, (0, 0))
+        top = self.p0 + np.array([pre[0], pre[1], min(lift_mm, 60.0)])
+        if side in ('L', 'A', 'P'):
+            out = [(np.array([0, 1.0, 0]), max_mm)]
+        elif side == 'F':
+            out = [(np.array([1.0, 0, 0]), max_mm)]
+        elif side == 'G':
+            f = reach or 75.0
+            out = [(np.array([1.0, 0, 0]), f), (np.array([0, 1.0, 0]), max(0.0, max_mm - f))]
+        elif side == 'S':
+            r = reach or 40.0
+            out = [(np.array([0, 1.0, 0]), r), (np.array([-1.0, 0, 0]), min(130.0, max_mm))]
+        else:                       # R, B: backward
+            out = [(np.array([-1.0, 0, 0]), max_mm)]
+        self.path = [('lift', self.p0, top, 50.0)]
+        p = top
+        for d, L in out:
+            q = p + d * L
+            self.path.append(('out', p, q, 20.0))
+            p = q
+        self.top = top
+        self.state, self.k, self.pos = 0, 0, self.p0.copy()
+        self.base, self.hits, self.contact = [], 0, False
+
+    def _wall_force(self, sim):
+        """Normal force (N) between the probing foot and anything that is not the floor."""
+        import mujoco
+        g = sim.foot_geoms[self.leg]; f = 0.0; out = np.zeros(6)
+        for j, c in enumerate(sim.data.contact[:sim.data.ncon]):
+            if (c.geom1 == g and c.geom2 != sim.floor) or (c.geom2 == g and c.geom1 != sim.floor):
+                mujoco.mj_contactForce(sim.model, sim.data, j, out); f += abs(out[0])
+        return f
+
+    def next(self, sim):
+        """Foot target for this frame, or None when done."""
+        if self.state < len(self.path):
+            kind, a, b, v = self.path[self.state]
+            L = float(np.linalg.norm(b - a))
+            step = v * DT
+            if kind == 'out':
+                if True:
+                    self.hits = self.hits + 1 if self._wall_force(sim) > PROBE_FN else 0
+                    if self.hits >= 2:
+                        self.contact = True
+                        self.back = [self.pos.copy()]
+                        self.state = len(self.path)
+                        return self.pos
+            d = b - self.pos
+            n = float(np.linalg.norm(d))
+            if n <= step or L == 0:
+                self.pos = b.copy(); self.state += 1
+            else:
+                self.pos = self.pos + d / n * step
+            return self.pos
+        # back the same way at 70 mm/s, then lower at 50 mm/s
+        if not hasattr(self, 'ret'):
+            pts = [self.top] if not np.allclose(self.pos, self.top) else []
+            self.ret = pts + [self.p0]
+        if not self.ret:
+            return None
+        tgt = self.ret[0]
+        v = 50.0 if len(self.ret) == 1 else 70.0
+        d = tgt - self.pos; n = float(np.linalg.norm(d))
+        if n <= v * DT:
+            self.pos = tgt.copy(); self.ret.pop(0)
+        else:
+            self.pos = self.pos + d / n * v * DT
+        return self.pos
 
 
 class MjLink(kin_link.SimLink):
@@ -107,7 +191,15 @@ class MjLink(kin_link.SimLink):
                 self.sticks = (0.0, 0.0, 0.0)
             lx, ly, rx = self.sticks
             with self._lock:
-                if self.probe_phase:
+                pm = getattr(self, 'pm', None)
+                if pm is not None:
+                    tgt = pm.next(self.sim)
+                    if tgt is None:
+                        self.pm = None
+                        cmd = self.sim.frame(0.0, 0.0, 0.0)
+                    else:
+                        cmd = self.sim.frame(0.0, 0.0, 0.0, override=(pm.leg, tgt))
+                elif self.probe_phase:
                     cmd = self.sim.frame(0.0, 0.0, 0.0)
                 else:
                     cmd = self.sim.frame(lx, ly, rx)
@@ -144,6 +236,29 @@ class MjLink(kin_link.SimLink):
                 if getattr(self, '_tcsv', None):
                     self._tcsv.write(f'{k},{X:.2f},{Y:.2f},{yaw:.3f}\n')
             self.clock.tick(DT)
+
+    def _probe(self, side, max_mm, reach, lift_mm=50):
+        """SIM_PHYS_PROBE=1: the reported ext still comes from the ray cast at the start pose (so the
+        probe lines are unchanged), but the leg really moves out in MuJoCo, touches the wall, comes back."""
+        if not PHYS_PROBE:
+            return super()._probe(side, max_mm, reach, lift_mm)
+        got = []
+        orig = self._log
+        self._log = lambda t: got.append(t) if t.startswith('probe side=') else orig(t)
+        try:
+            super()._probe(side, max_mm, reach, lift_mm)
+        finally:
+            self._log = orig
+        if self.sim.stopped is False:
+            pass
+        self.probe_phase = 2
+        self.pm = ProbeMotion(side, max_mm, lift_mm, reach)
+        import time as _t
+        while getattr(self, 'pm', None) is not None:
+            _t.sleep(0.002)
+        self.probe_phase = 0
+        for t in got:
+            orig(t)
 
     def send(self, line):
         f = line.split(',')
