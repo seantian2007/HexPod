@@ -82,12 +82,13 @@ def main():
     ap.add_argument('--no-hold', action='store_true', help='no heading hold (open loop sticks)')
     ap.add_argument('--friction', type=float, default=None, help='foot/floor sliding friction (model: 0.9)')
     ap.add_argument('--kp', type=float, default=None, help='servo gain N m/rad (model: 20)')
+    ap.add_argument('--slope', type=float, default=0.0, help='floor slope, deg, downhill = forward (+) / backward (-)')
     ap.add_argument('--view', action='store_true', help='open the MuJoCo viewer (real time)')
     ap.add_argument('--no-csv', action='store_true')
     ap.add_argument('--export', metavar='JSON', help='save every frame (qpos + contacts) for sim/replay.html')
     args = ap.parse_args()
 
-    sim = HexSim(args.gait, friction=args.friction, kp=args.kp)
+    sim = HexSim(args.gait, friction=args.friction, kp=args.kp, slope_deg=args.slope)
     rows = None if args.no_csv else []
     frames = [] if args.export else None
     p0 = sim.true_pose()

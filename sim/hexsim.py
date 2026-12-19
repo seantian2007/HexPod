@@ -63,10 +63,56 @@ def yaw_of(quat):
     return math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
 
 
+def build_model(model_path=MODEL_PATH, walls=None, wall_t=20.0, wall_h=150.0, heights=None):
+    """The robot model, plus walls as boxes if given. walls: [((x0, y0), (x1, y1)), ...] in mm, world
+    frame; each box sits on the LEFT of its segment's direction (the course files put the room on
+    the right, the robot walks with the wall on its left). heights: {wall index: mm}."""
+    if not walls:
+        return mujoco.MjModel.from_xml_path(model_path)
+    spec = mujoco.MjSpec.from_file(model_path)
+    for i, ((x0, y0), (x1, y1)) in enumerate(walls):
+        L = math.hypot(x1 - x0, y1 - y0)
+        if L < 1e-6:
+            continue
+        ux, uy = (x1 - x0) / L, (y1 - y0) / L
+        h = (heights or {}).get(i, wall_h)
+        g = spec.worldbody.add_geom()
+        g.name = f'wall_{i}'
+        g.type = mujoco.mjtGeom.mjGEOM_BOX
+        g.size = [(L + wall_t) / 2000, wall_t / 2000, h / 2000]       # overlap the corners a little
+        g.pos = [((x0 + x1) / 2 - uy * wall_t / 2) / 1000, ((y0 + y1) / 2 + ux * wall_t / 2) / 1000, h / 2000]
+        a = math.atan2(uy, ux)
+        g.quat = [math.cos(a / 2), 0, 0, math.sin(a / 2)]
+        g.rgba = [0.55, 0.5, 0.45, 1]
+        g.friction = [0.5, 0.005, 0.0001]
+    return spec.compile()
+
+
+# Spread of the parameters we have not measured. HexSim(randomize=rng) draws one value of each;
+# the defaults are the model's nominal values. Change these once the real numbers are measured.
+RANDOM_RANGES = {
+    'friction': (0.6, 1.0),       # foot/floor sliding friction
+    'kp': (12.0, 30.0),           # servo gain N m/rad
+    'zero_sd_deg': 1.5,           # per-joint zero error (calibration residual), deg, normal sd
+    'deadband_deg': (0.0, 1.0),   # servo deadband: no correction for errors smaller than this
+}
+
+
 class HexSim:
-    def __init__(self, gait='ripple', model_path=MODEL_PATH, friction=None, kp=None, seed=0):
-        self.model = mujoco.MjModel.from_xml_path(model_path)
+    def __init__(self, gait='ripple', model_path=MODEL_PATH, friction=None, kp=None, seed=0,
+                 walls=None, heights=None, randomize=None, slope_deg=0.0, slope_dir_deg=0.0):
+        """randomize: a numpy Generator -> draw friction, kp, zero errors and deadband from
+        RANDOM_RANGES (explicit friction / kp still win). self.params holds what was used."""
+        self.model = build_model(model_path, walls, heights=heights)
         m = self.model
+        r = randomize
+        self.params = {
+            'friction': friction if friction is not None else (r.uniform(*RANDOM_RANGES['friction']) if r is not None else None),
+            'kp': kp if kp is not None else (r.uniform(*RANDOM_RANGES['kp']) if r is not None else None),
+            'zero_deg': (r.normal(0, RANDOM_RANGES['zero_sd_deg'], 18) if r is not None else np.zeros(18)),
+            'deadband_deg': (r.uniform(*RANDOM_RANGES['deadband_deg']) if r is not None else 0.0),
+        }
+        friction, kp = self.params['friction'], self.params['kp']
         if friction is not None:                      # sliding friction of feet and floor
             for g in range(m.ngeom):
                 if m.geom_contype[g] or m.geom_conaffinity[g]:
@@ -74,11 +120,17 @@ class HexSim:
         if kp is not None:                            # servo stiffness (position actuator gain)
             m.actuator_gainprm[:, 0] = kp
             m.actuator_biasprm[:, 1] = -kp
+        if slope_deg:                                 # tilted floor = tilted gravity; downhill toward slope_dir_deg
+            g, th, ph = 9.81, math.radians(slope_deg), math.radians(slope_dir_deg)
+            m.opt.gravity[:] = [g * math.sin(th) * math.cos(ph), g * math.sin(th) * math.sin(ph), -g * math.cos(th)]
+        self.params['slope_deg'], self.params['slope_dir_deg'] = slope_deg, slope_dir_deg
         self.data = mujoco.MjData(m)
         self.rng = np.random.default_rng(seed)
         self.n_sub = int(round(DT / m.opt.timestep))
         self.foot_geoms = [mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f'{n}_foot') for n in LEGS]
         self.floor = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, 'floor')
+        self.root_qadr = m.jnt_qposadr[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, 'root')]
+        self.servo = np.radians(HOME_DEG)             # where each servo is holding (deadband model)
         self.reset(gait)
 
     def reset(self, gait='ripple'):
@@ -88,6 +140,8 @@ class HexSim:
             mujoco.mj_step(m, d)
         self.gait = gait
         T = GAIT_CFG[gait][0]
+        # Same order as the real robot: the ESP32 boots in tripod, then walk_test.get_ready() presses N
+        # and the firmware calls walker.set_gait(), which also moves the phase to "R1 starts its swing".
         self.walker = Walker('tripod', T, SWING_H)
         self.walker.set_gait(gait, T)
         self.shaper = CommandShaper(gait)
@@ -96,6 +150,18 @@ class HexSim:
         self.t = 0.0
         self.ik_fail = 0
         self.clamps = 0
+
+    def place(self, x_mm, y_mm, yaw_deg):
+        """Put the standing robot at a world pose (mm, deg) and let it settle for 0.3 s."""
+        q, a = self.data.qpos, self.root_qadr
+        z = q[a + 2]
+        q[a:a + 3] = [x_mm / 1000, y_mm / 1000, z]
+        h = math.radians(yaw_deg) / 2
+        q[a + 3:a + 7] = [math.cos(h), 0, 0, math.sin(h)]
+        self.data.qvel[:] = 0
+        mujoco.mj_forward(self.model, self.data)
+        for _ in range(300):
+            mujoco.mj_step(self.model, self.data)
 
     # ---- what the robot "knows" vs what really happened -------------------------------
     def true_pose(self):
@@ -145,7 +211,16 @@ class HexSim:
             self.odo[1] += (cmd[0] * math.sin(yaw) + cmd[1] * math.cos(yaw)) * DT
             self.odo[2] += cmd[2] * DT
 
-        self.data.ctrl[:] = np.radians(th)
+        # servo: the joint really goes to the commanded angle + its zero error; inside the deadband
+        # the servo does not correct (keeps its last target)
+        tgt = np.radians(th + self.params['zero_deg'])
+        db = math.radians(self.params['deadband_deg'])
+        if db > 0:
+            q = self.data.qpos[7:25]
+            move = np.abs(tgt - q) > db
+            self.servo = np.where(move, tgt, self.servo)
+            tgt = self.servo
+        self.data.ctrl[:] = tgt
         for _ in range(self.n_sub):
             mujoco.mj_step(self.model, self.data)
         self.t += DT
