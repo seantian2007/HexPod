@@ -64,7 +64,39 @@ ABLATIONS = {
     # calibrations' equal-move pairs and the wall-end sweep calibrations (edge_cal), s_w ~ shared mean
     'incal': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True),
     'incal_L': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True, CALL_LOSS=True),
+    # Dec 19: MuJoCo motion model (sim/data/sim_motion_table.json) as the odometry mean and covariance, no s_w
+    'sim_model': dict(cal=False, slope=False, closure=True, fixed=True, SIMODO=True),
+    # same, but the IK odometry with the sim's per-call covariance and s held at 1 (isolates the mean)
+    'ik_fixed1': dict(cal=False, slope=False, closure=True, fixed=True, FIX1=True),
 }
+
+
+def sim_table(gait):
+    """Per-gait sim motion model: walk residual per mm vs steering phi, strafe / back-up ratios."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sim', 'data', 'sim_motion_table.json')
+    return json.load(open(path))[gait]
+
+
+def sim_move(T, bx, by):
+    """Commanded body-frame move (bx, by) of one frame -> (sim mean move, 2x2 covariance), body frame."""
+    if bx > 0 and abs(bx) >= abs(by) * 0.3 or (bx > 0 and abs(by) < 1e-9):
+        D = math.hypot(bx, by)
+        phi = math.degrees(math.atan2(by, bx))
+        tab = T['walk']
+        ps = [t['phi'] for t in tab]
+        phi_c = min(max(phi, ps[0]), ps[-1])
+        a = np.interp(phi_c, ps, [t['along'] for t in tab]); c = np.interp(phi_c, ps, [t['across'] for t in tab])
+        sa = np.interp(phi_c, ps, [t['sd_along'] for t in tab]); sc = np.interp(phi_c, ps, [t['sd_across'] for t in tab])
+        e = np.array([bx, by]) / D; ep = np.array([-e[1], e[0]])
+        mean = np.array([bx, by]) + D * (a * e + c * ep)
+        R = np.column_stack([e, ep])
+        cov = R @ np.diag([sa ** 2, sc ** 2]) @ R.T * (D / 51.0)
+        return mean, cov
+    if bx < 0 and abs(bx) >= abs(by):
+        k = T['back']; D = abs(bx)
+        return np.array([bx * k['ratio'], D * k['cross_per_mm']]), np.diag([k['sd'] ** 2, k['sd'] ** 2]) * (D / 51.0)
+    k = T['strafe_left'] if by > 0 else T['strafe_right']; D = abs(by)
+    return np.array([D * k['cross_per_mm'], by * k['ratio']]), np.diag([k['sd'] ** 2, k['sd'] ** 2]) * (D / 51.0)
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
 SIG_FRONT = 5.0         # front contact (X8a residual std 5)
@@ -241,6 +273,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
     fr = Frames(F)
     rc = cfg.get('robot', {})
+    gait = (cfg.get('args') or {}).get('gait') or 'tripod'      # runs before Dec 15 16:13 walked tripod
+    SIMT = sim_table(gait) if flag('SIMODO') else None
     side_y = cfg.get('x9', {}).get('SIDE_Y', 260.4)
     l1x, l1y = cfg.get('x8', {}).get('L1_X', 225.5), cfg.get('x9', {}).get('L1_Y', 130.2)
     p_slope, p_off = rc.get('PROBE_SLOPE', 0.89), rc.get('PROBE_OFFSET', 20.0)
@@ -250,7 +284,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     sm = cfg.get('slope_model') or {'A': 1.03, 'B': 0.16, 'sigma': 0.06}
     sl, sr = rc.get('STRAFE_SCALE_L', 0.6), rc.get('STRAFE_SCALE_R', 0.83)
     shift_r = rc.get('TURN_SHIFT_R', [-37.5, -50.0])
-    odo_fixed = rc.get('ODO_SCALE', 0.955)
+    odo_fixed = 1.0 if (flag('FIX1') or flag('SIMODO')) else rc.get('ODO_SCALE', 0.955)
 
     # loop closure: wall index mapping
     closed = [e for e in evs if e.get('ev') == 'loop_closed']
@@ -395,6 +429,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         big_right = 0.0                             # SHIFT_BIG: deg of right turns made in single turns >= 45 deg
         small_right = 0.0                           # SHIFT_EST: deg of right turns made in smaller steps (> 3 deg)
         Msig = np.zeros((2, 2))                     # COV2: sum of each move's sigma matrix, rotated to its heading
+        simU = np.zeros(2); Msim = np.zeros((2, 2))  # SIMODO: sim mean move and covariance, segment frame
         chunk, chunk_still = 0.0, 0
         lat_tot = 0.0
         y0 = fr.yaw[ia]
@@ -408,6 +443,10 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             d = math.radians(fr.yaw[t - 1] - y0)
             c, s = math.cos(d), math.sin(d)
             walking = abs(F['vx'][t]) > 1e-3 or abs(bx) > abs(by)
+            if SIMT is not None and (abs(bx) > 1e-6 or abs(by) > 1e-6):
+                Rm_ = np.array([[c, -s], [s, c]])
+                mu_, cv_ = sim_move(SIMT, bx, by) if (walking or abs(bx) >= abs(by)) else sim_move(SIMT, 0.0, by)
+                simU += Rm_ @ mu_; Msim += Rm_ @ cv_ @ Rm_.T
             if abs(F['vx'][t]) > 1e-3 and abs(F['vx'][t - 1]) <= 1e-3:     # a walk call starts here
                 if F['vx'][t] > 0:
                     callF += (c, s)
@@ -471,7 +510,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             if ga is not None:
                 ov = (ga[1] - gb[1] - lat * cot) if ga[0] == 'F' else (gb[1] - ga[1] + lat * cot)
         segs.append(dict(u=u, strafe=strafe, strL=strL, strR=strR, lat=lat_tot, dyaw=dyaw, turned=turn_max >= 45.0, ov=ov,
-                         callF=callF, callB=callB, big_right=big_right, small_right=small_right, Msig=Msig, cot=cot))
+                         callF=callF, callB=callB, big_right=big_right, small_right=small_right, Msig=Msig, cot=cot,
+                         simU=simU, Msim=Msim))
 
     # ---- wall slopes from the follower's walk rows
     slopes = {}
@@ -600,6 +640,16 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             # on an oblique end wall the probe gap also moves by (sideways slip) x cot|c|: widen the sigma
             sov = 4.0 + (SIG_ODO_LAT * sg['cot'] * (fwd + back) if flag('OBL_SIG') else 0.0)
             G.add(idx, odo2, [sov, sy], 'odo')
+        elif flag('SIMODO'):
+            def odo_s(v, mu=sg['simU'], turned=turned, dyaw=dyaw, big_right=sg['big_right']):
+                pa, psa, pb = v[0:2], v[2], v[3:5]
+                pred = mu.copy()
+                if turned and dyaw < 0:
+                    pred = pred + np.array(shift_r) * (abs(dyaw) / 90.0)
+                return rot(psa).T @ (pb - pa) - pred
+            iso = SIG_ODO_MIN ** 2 + ((sts if turned else 0.0) ** 2)
+            Wm = np.linalg.inv(np.linalg.cholesky(float(ENV.get('SIM_COVK', '1')) * sg['Msim'] + iso * np.eye(2)))
+            G.add(P[k] + P[k + 1], lambda v, o=odo_s, Wm=Wm: Wm @ o(v), [1.0, 1.0], 'odo')
         elif flag('COV2'):
             # Dec 13 sim: a segment with a turn (convex corner: ~700 mm forward, a 90 deg turn, more forward)
             # had sx/sy split in the frame BEFORE the turn, so the walk along the NEW wall got the 15 % lateral
