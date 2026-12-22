@@ -1,3 +1,5 @@
 {
-    "python-envs.defaultEnvManager": "ms-python.python:system"
+    "python-envs.defaultEnvManager": "ms-python.python:venv",
+    "python.defaultInterpreterPath": "/Users/seantian/Documents/Work/HexPod/code/.venv/bin/python",
+    "python.terminal.activateEnvironment": true
 }
