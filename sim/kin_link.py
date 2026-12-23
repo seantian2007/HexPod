@@ -2,9 +2,7 @@
 # true pose with hand-tuned scale/slip/turn-shift models. Kept for comparison with the MuJoCo link.
 """Offline stand-in for the robot link: integrates the stick commands into a true pose (with a
 floor-slope walk scale and a rightward slip), streams frames with ax, answers probes by ray casting."""
-import math, queue, random, sys, threading, time, types
-
-sys.modules['walk_test'] = types.SimpleNamespace(get_ready=lambda link, gait: None)
+import math, queue, random, threading, time
 
 V_MAX = 0.38 * 150
 W_MAX = 21.0

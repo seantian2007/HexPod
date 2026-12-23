@@ -251,6 +251,26 @@ class Robot:
             except Exception:
                 pass
 
+    def _motion_start(self, action, amount, frame, steering=0.0):
+        if self.on_event is None:
+            return None
+        motion = dict(action=action, amount=amount, steer_deg=steering,
+                      start_frame=frame.get('frame'), start_ms=frame.get('t_ms'))
+        self._event('motion_start', **motion)
+        return motion
+
+    def _motion_end(self, motion, first, last):
+        if motion is None:
+            return
+        heading = first.get('odo_yaw')
+        odo = None
+        if heading is not None and math.isfinite(heading):
+            dx, dy = last['odo_x'] - first['odo_x'], last['odo_y'] - first['odo_y']
+            c, s = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+            odo = [c * dx + s * dy, -s * dx + c * dy]
+        self._event('motion_end', **motion, end_frame=last.get('frame'), end_ms=last.get('t_ms'),
+                    odo_mm=odo, start_yaw_deg=first.get('imu_yaw'), end_yaw_deg=last.get('imu_yaw'))
+
     def _cmd_watch(self, t_cmd, f, state):
         """Called every loop of a move while the sticks are non-zero. The robot echoes the command it got in
         every frame (vx, vy, w): if that stays 0 for CMD_CHECK_S, the sticks are not arriving. Restart the sender
@@ -407,7 +427,9 @@ class Robot:
     def turn(self, deg, tol=2.0, _retry=True, comp=True):
         """Turn deg (CCW +) in place, stopping on the gyro heading. Returns the turn measured by the gyro.
         comp: turns >= TURN_COMP_MIN then move back by the measured turn shift (undo_turn_shift)."""
+        first = self._frame() if self.on_event is not None else None
         start = self.yaw()
+        motion = self._motion_start('turn', deg, first)
         target = start + deg
         self._drain()
         end = time.time() + abs(deg) / self.w_max * 2 + 10
@@ -429,6 +451,8 @@ class Robot:
             else:
                 self.no_motion_n = 0
         err = target - self.yaw()
+        if motion is not None:
+            self._motion_end(motion, first, self._frame())
         if _retry and abs(err) > 3.0:             # the settle step overshot: one small correction
             self.turn(err, tol, _retry=False, comp=False)
         turned = self.yaw() - start
@@ -474,8 +498,11 @@ class Robot:
         scale = self.odo_scale(dist)                # measured standing, before the first step
         self.last_scale = scale
         f = self._frame()
+        first = f
         x0, y0 = f['odo_x'], f['odo_y']
+        odometry_yaw = f.get('odo_yaw')
         need = abs(dist) / scale                    # commanded mm
+        motion = self._motion_start('walk' if dist >= 0 else 'back', dist, first, self.drift_deg)
         self._drain()
         end = time.time() + need / self.v_max * 2 + 10
         t_cmd, watch = time.time(), {}
@@ -499,8 +526,15 @@ class Robot:
         f = self._frame()
         self._wait_stopped(moved=watch.get('seen', True) or math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) > 1.0)
         f = self._frame()
-        got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
+        dx, dy = f['odo_x'] - x0, f['odo_y'] - y0
+        self.last_walk_odo = None
+        if odometry_yaw is not None and math.isfinite(odometry_yaw):
+            yaw = math.radians(odometry_yaw)
+            c, s = math.cos(yaw), math.sin(yaw)
+            self.last_walk_odo = (c * dx + s * dy, -s * dx + c * dy)
+        got = math.hypot(dx, dy)
         self._moved(got, need, 'walk')
+        self._motion_end(motion, first, f)
         return got * scale
 
     def strafe(self, dist, hold_heading=True, heading=None):
@@ -509,9 +543,11 @@ class Robot:
         heading: as in walk()."""
         yaw0 = self._heading(heading)
         f = self._frame()
+        first = f
         x0, y0 = f['odo_x'], f['odo_y']
         scale = STRAFE_SCALE_L if dist > 0 else STRAFE_SCALE_R
         need = abs(dist) / scale
+        motion = self._motion_start('strafe', dist, first)
         self._drain()
         end = time.time() + need / self.v_max * 2 + 10
         t_cmd, watch = time.time(), {}
@@ -534,6 +570,7 @@ class Robot:
         f = self._frame()
         got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
         self._moved(got, need, 'strafe')
+        self._motion_end(motion, first, f)
         return math.copysign(got * scale, dist)
 
     def _probe_once(self, side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach, retry=False):

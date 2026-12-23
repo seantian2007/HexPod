@@ -9,9 +9,11 @@ Per call we store:
   floor / robot  the physical parameters (known in sim only: the "oracle")
   res   residual = true body displacement - commanded displacement, in the body frame at the call start
 
-    python -m sim.nn_dataset --episodes 240 --calls 20 --out sim/data/nn_dataset.npz
+    python -m sim.nn_dataset --episodes 240 --calls 20 --out sim/data/nn_dataset.json
 """
-import argparse, json, math, time
+import argparse, json, math
+from time import monotonic
+from contextlib import contextmanager
 import numpy as np
 from multiprocessing import Pool
 from .fit_bias import make_sim, Drive, body_delta
@@ -79,9 +81,58 @@ def draw_world(rng):
     return gait, b, floor, robot
 
 
+class RobotDrive:
+    def __init__(self, bot, link):
+        self.bot = bot
+        self.link = link
+
+    def snapshot(self):
+        with self.link._lock:
+            return self.link.sim.true_pose(), self.link.sim.odo.copy()
+
+    def lin(self, amount, side, steer_deg=0.0):
+        self.bot.drift_deg = steer_deg
+        if side:
+            self.bot.strafe(amount)
+        else:
+            self.bot.walk(amount)
+
+    def turn(self, amount):
+        self.bot.turn(amount, comp=False)
+
+
+@contextmanager
+def world_driver(gait, bias, floor, seed, driver, jitter_rng):
+    if driver == 'fast':
+        sim = make_sim(gait, bias, place_tripod=False)
+        sim.place(0, 0, floor['carpet_dir'])
+        rec = Recorder(sim, jitter_rng)
+        drive = Drive(sim)
+        drive.run(0, 0, 0, 30)
+        yield drive, rec
+        return
+
+    from utils.robot import Robot
+    from .harness import make_link
+
+    link, clock = make_link('mj', walls=None, seed=seed, gait=gait, bias=bias,
+                            max_speed=20.0, randomize=False)
+    link.place(0, 0, floor['carpet_dir'])
+    with link._lock:
+        rec = Recorder(link.sim, jitter_rng)
+    bot = Robot(link, record=False, gait=gait)
+    bot.odo_mode = 'fixed'
+    try:
+        clock.sleep(0.6)
+        yield RobotDrive(bot, link), rec
+    finally:
+        bot.close()
+
+
 def episode(args):
     seed, n_calls = args[:2]
     rep = args[2] if len(args) > 2 else None
+    driver = args[3] if len(args) > 3 else 'fast'
     rng = np.random.default_rng(seed)
     gait, b, floor, robot = draw_world(rng)
     if rep is not None:            # replicate: same world and commands, different servo jitter
@@ -89,20 +140,20 @@ def episode(args):
         crng = np.random.default_rng(seed + 1_000_000)
     else:
         jrng = crng = rng
-    s = make_sim(gait, b, place_tripod=False)
-    s.place(0, 0, floor['carpet_dir'])              # carpet axes (world x/y) at a random angle to the robot
-    rec = Recorder(s, jrng)
-    d = Drive(s)
-    d.run(0, 0, 0, 30)
+    with world_driver(gait, b, floor, seed, driver, jrng) as (d, rec):
+        return collect_calls(d, rec, crng, seed, n_calls, gait, floor, robot, driver)
+
+
+def collect_calls(d, rec, rng, seed, n_calls, gait, floor, robot, driver):
+    s = rec.s
     rows = []
     for k in range(n_calls):
-        rng = crng
         mv = rng.choice(MOVES, p=P_MOVES)
         steer = 0.0
         if mv == 'walk':
             amt = 51.0
         elif mv == 'steer':
-            amt, steer = 51.0, rng.uniform(0, 30)
+            amt, steer = 51.0, rng.uniform(-10, 45) if driver == 'robot' else rng.uniform(0, 30)
         elif mv == 'strafe':
             amt = rng.choice([-1, 1]) * rng.uniform(15, 60)
         elif mv == 'back':
@@ -111,7 +162,10 @@ def episode(args):
             amt = rng.choice([-1, 1]) * rng.uniform(10, 90)
         else:
             amt = rng.uniform(100, 300)
-        p0, o0 = s.true_pose(), s.odo.copy()
+        if driver == 'robot':
+            p0, o0 = d.snapshot()
+        else:
+            p0, o0 = s.true_pose(), s.odo.copy()
         rec.clear()
         if mv == 'turn':
             d.turn(amt)
@@ -119,10 +173,13 @@ def episode(args):
             d.lin(amt, True)
         else:
             d.lin(amt, False, steer_deg=steer)
-        p1, o1 = s.true_pose(), s.odo.copy()
+        if driver == 'robot':
+            p1, o1 = d.snapshot()
+        else:
+            p1, o1 = s.true_pose(), s.odo.copy()
         tx, ty, tyaw = body_delta(p0, p1)
         cx, cy, cyaw = body_delta(o0, o1)              # commanded odometry, same frame convention
-        rows.append(dict(ep=seed, k=k, gait=gait, move=mv, amt=amt, steer=steer, yaw0=float(p0[2]),
+        rows.append(dict(ep=seed, k=k, driver=driver, gait=gait, move=mv, amt=amt, steer=steer, yaw0=float(p0[2]),
                          cx=cx, cy=cy, cyaw=cyaw, tx=tx, ty=ty, tyaw=tyaw,
                          meas=rec.features(), floor=floor, robot=robot))
     return rows
@@ -133,19 +190,21 @@ def main():
     ap.add_argument('--episodes', type=int, default=240)
     ap.add_argument('--calls', type=int, default=20)
     ap.add_argument('--seed0', type=int, default=1000)
-    ap.add_argument('--procs', type=int, default=4)
+    ap.add_argument('--procs', type=int, default=1)
+    ap.add_argument('--driver', choices=['robot', 'fast'], default='robot',
+                    help='Robot commands through MuJoCo, or the historical fast fitting driver')
     ap.add_argument('--out', default='sim/data/nn_dataset.json')
     a = ap.parse_args()
-    t0 = time.time()
+    t0 = monotonic()
     rows = []
     with Pool(a.procs) as pool:
-        for i, r in enumerate(pool.imap_unordered(episode, [(a.seed0 + i, a.calls) for i in range(a.episodes)])):
+        for i, r in enumerate(pool.imap_unordered(episode, [(a.seed0 + i, a.calls, None, a.driver) for i in range(a.episodes)])):
             rows += r
             if (i + 1) % 10 == 0:
-                print(f'{i + 1}/{a.episodes} episodes, {len(rows)} calls, {time.time() - t0:.0f} s', flush=True)
+                print(f'{i + 1}/{a.episodes} episodes, {len(rows)} calls, {monotonic() - t0:.0f} s', flush=True)
                 json.dump(rows, open(a.out, 'w'))
     json.dump(rows, open(a.out, 'w'))
-    print('done', len(rows), 'calls', f'{time.time() - t0:.0f} s')
+    print('done', len(rows), 'calls', f'{monotonic() - t0:.0f} s')
 
 
 if __name__ == '__main__':

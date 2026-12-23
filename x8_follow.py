@@ -39,6 +39,7 @@ import time
 
 from utils.corner_cal import body_u
 from utils.esp_link import add_link_args, open_link
+from utils.motion_model import sim_move, sim_table
 from utils.robot import DRIFT_DEG, FAST_V, SWEEP_X0, Robot, ext_for
 
 TOE_RADIUS = 260.0      # body centre -> any toe while standing (mm): the circle the toes sweep when turning
@@ -115,10 +116,12 @@ class GapEKF:
     """Extended Kalman filter for wall following. State x = [g, n]:
       g = side gap (mm, L2 toe to the wall), n = slip angle walk() must steer against to go straight
       along the wall (deg; + = the robot slides right, away from the wall).
-    Walking D mm with steering phi (= Robot.drift_deg): g += D * tan(n - phi), n stays (random walk).
+    The kinematic model uses g += D * tan(n - phi). With a motion table, n is the
+    residual rightward rotation of the table prediction. Both models let n drift slowly.
     Measurement: a side probe gives g directly (noise EKF_R)."""
 
-    def __init__(self, g, n0=EKF_N0, sig_n0=EKF_SIG_N0):
+    def __init__(self, g, n0=EKF_N0, sig_n0=EKF_SIG_N0, motion_table=None):
+        self.motion_table = motion_table
         self.x = [float(g), float(n0)]
         self.P = [[EKF_R ** 2, 0.0], [0.0, sig_n0 ** 2]]
 
@@ -143,14 +146,24 @@ class GapEKF:
         self.x[0] = float(g)
         self.P = [[EKF_R ** 2, 0.0], [0.0, self.P[1][1]]]
 
-    def predict(self, D, phi):
+    def predict(self, D, phi, odometry=None):
         if D <= 0:
             return
-        u = math.radians(self.x[1] - phi)
-        b = D * math.radians(1.0) / math.cos(u) ** 2          # d g / d n
-        self.x[0] += D * math.tan(u)
+        if self.motion_table is None or odometry is None:
+            u = math.radians(self.n - phi)
+            delta = D * math.tan(u)
+            b = D * math.radians(1.0) / math.cos(u) ** 2
+            q_g = (54.0 * math.tan(math.radians(EKF_SIG_STEP))) ** 2 * D / 54.0
+        else:
+            mean, cov = sim_move(self.motion_table, *odometry, action='walk')
+            # n is the residual rightward rotation after the table's mean.
+            # The wall is on the left, so positive left displacement reduces the gap.
+            s, c = math.sin(math.radians(self.n)), math.cos(math.radians(self.n))
+            delta = s * mean[0] - c * mean[1]
+            b = math.radians(1.0) * (c * mean[0] + s * mean[1])
+            q_g = s * s * cov[0, 0] - 2 * s * c * cov[0, 1] + c * c * cov[1, 1]
+        self.x[0] += delta
         (p00, p01), (p10, p11) = self.P
-        q_g = (54.0 * math.tan(math.radians(EKF_SIG_STEP))) ** 2 * D / 54.0
         q_n = EKF_Q_N ** 2 * D / 54.0
         # P = F P F' + Q with F = [[1, b], [0, 1]]
         self.P = [[p00 + b * (p01 + p10) + b * b * p11 + q_g, p01 + b * p11],
@@ -167,10 +180,37 @@ class GapEKF:
         (p00, p01), (p10, p11) = self.P
         self.P = [[(1 - k0) * p00, (1 - k0) * p01], [p10 - k1 * p00, p11 - k1 * p01]]
 
+    def steering_neutral(self, step):
+        """Steering expected to hold the current gap."""
+        return self.n if self.motion_table is None else self.command(self.g, step)
+
     def command(self, target, step):
         """Steering for the next walk: slip estimate + proportional pull toward target."""
-        phi = self.x[1] + math.degrees(math.atan(EKF_KP * (self.x[0] - target) / step))
-        return min(EKF_PHI[1], max(EKF_PHI[0], phi))
+        if self.motion_table is None:
+            phi = self.n + math.degrees(math.atan(EKF_KP * (self.g - target) / step))
+            return min(EKF_PHI[1], max(EKF_PHI[0], phi))
+
+        # Invert the table's lateral response over the steering range. The walk
+        # command bounds total displacement, so bx and by are its projections.
+        desired = EKF_KP * (self.g - target)
+        low, high = EKF_PHI
+        s, c = math.sin(math.radians(self.n)), math.cos(math.radians(self.n))
+        for _ in range(14):
+            phi = (low + high) / 2
+            p = math.radians(phi)
+            mean, _ = sim_move(self.motion_table, step * math.cos(p), step * math.sin(p), action='walk')
+            left = -s * mean[0] + c * mean[1]
+            if left < desired:
+                low = phi
+            else:
+                high = phi
+        # Return the exact endpoint on saturation, as used by the heading check.
+        phi = (low + high) / 2
+        if phi < EKF_PHI[0] + 0.01:
+            return EKF_PHI[0]
+        if phi > EKF_PHI[1] - 0.01:
+            return EKF_PHI[1]
+        return phi
 
 
 def front_gap(ext):
@@ -189,7 +229,9 @@ class Follower:
         self.need_align = True     # A/P at the start
         self.trend_ref = None      # (along, gap) of the last side probe with no strafe since
         self.trend = []            # gap change per mm walked between such probes
+        self.motion_table = (sim_table(a.gait) if getattr(a, 'gap_model', 'kinematic') == 'sim' else None)
         self.ekf = None            # --ctrl ekf: GapEKF of the current wall (None = no gap known yet)
+        self.measured_gap = None  # direct feedback mode: last side reading on this wall
         self.new_wall = True       # the next ekf_start() is on a new wall: start n from EKF_N0
         self.edge_cal_n = getattr(a, 'edge_cal', 0) or 0   # Dec 13: sweep calibrations at wall ends
 
@@ -274,14 +316,18 @@ class Follower:
     def ekf_start(self, gap):
         """--ctrl ekf: a freshly measured gap (after an align, a corner or a strafe). On a new wall the
         filter starts again (slip guess EKF_N0), on the same wall only the gap is reset."""
+        if self.a.ctrl == 'direct':
+            self.measured_gap = gap
+            self.new_wall = False
+            return
         if self.a.ctrl != 'ekf' or gap is None:
             return
         if self.ekf is None or self.new_wall:
-            self.ekf = GapEKF(gap)
+            self.ekf = GapEKF(gap, motion_table=self.motion_table)
             self.new_wall = False
         else:
             self.ekf.reset_gap(gap)
-        self.bot.drift_deg = self.ekf.n           # walks outside the main loop steer with the estimate
+        self.bot.drift_deg = self.ekf.steering_neutral(self.a.step)
 
     def new_heading(self):
         """--ctrl ekf, after a corner turn: the slip learned on the old wall does not carry over
@@ -610,13 +656,48 @@ class Follower:
     def shallow_signal(self, r, z):
         return False
 
+    def direct_step(self):
+        """Proportional steering from measured side gap with no prediction or slip state."""
+        if self.new_wall:
+            self.measured_gap = None
+        previous = self.measured_gap
+        if previous is None or self.k % self.a.side_every == 0:
+            side = self.side()
+            if not side['contact']:
+                self.log(ev='side_miss', prev=previous)
+                self.measured_gap = None
+                return self.wall_ended(previous)
+            gap = side['gap']
+            if previous is not None:
+                if self.shallow_signal(gap - previous, gap):
+                    return 'shallow'
+                if gap - previous > JUMP_GAP:
+                    self.log(ev='side_jump', gap=round(gap, 1), prev=round(previous, 1))
+                    self.measured_gap = None
+                    return self.wall_ended(previous)
+            self.measured_gap = gap
+            self.new_wall = False
+            self.log(ev='direct_gap', gap=round(gap, 1))
+            if not EKF_BAND[0] <= gap <= EKF_BAND[1]:
+                self.measured_gap = self.keep_gap(gap, tries=1)
+                if self.measured_gap is None:
+                    return True
+        phi = math.degrees(math.atan(EKF_KP * (self.measured_gap - self.a.gap) / self.a.step))
+        phi = min(EKF_PHI[1], max(EKF_PHI[0], phi))
+        self.bot.drift_deg = phi
+        walked = self.walk(self.a.step)
+        self.bot.drift_deg = 0.0
+        self.dist += walked
+        self.log(ev='walk', walked=round(walked), phi=round(phi, 1), g=round(self.measured_gap, 1))
+        return False
+
     def ekf_step(self):
         """--ctrl ekf, one step after the front probe: side probe (every --side-every steps, or every
         step while the gap estimate is off), filter update / wall-end test, then walk one step with
         the filter's steering. True = the wall ended (convex corner)."""
         e = self.ekf
         target = self.a.gap
-        if e is None or self.k % self.a.side_every == 0 or abs(e.g - target) > EKF_FAST_ERR:
+        if e is None or self.k % self.a.side_every == 0 or (not getattr(self.a, 'fixed_side_rate', False) and abs(e.g - target) > EKF_FAST_ERR):
             if e is not None:
                 self.last_gap = e.g                # the fast part of the probe goes to the prediction
             s = self.side()
@@ -649,8 +730,9 @@ class Follower:
         phi = e.command(target, self.a.step)
         self.bot.drift_deg = phi
         walked = self.walk(self.a.step)
-        self.bot.drift_deg = e.n                   # other walks (corners) steer with the estimate only
-        e.predict(walked, phi)
+        self.bot.drift_deg = e.steering_neutral(self.a.step)
+        odometry = getattr(self.bot, 'last_walk_odo', None) if e.motion_table is not None else None
+        e.predict(walked, phi, odometry)
         self.dist += walked
         self.log(ev='walk', walked=round(walked), phi=round(phi, 1), g=round(e.g, 1), n=round(e.n, 1),
                  scale=round(self.bot.last_scale, 3),

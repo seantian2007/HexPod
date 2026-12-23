@@ -74,7 +74,10 @@ def main():
         link.X, link.Y, link.yaw = 10 * st['from_prev_wall_cm'], -10 * st['from_wall_cm'], st['nose_toward_wall_deg']
         link.turn_shift = _R.turn_shift
     ur.get_ready = lambda link, gait: None
-    ur.PROBE_REPLY_S = 2.0
+    # Ray probes reply quickly. Physical probes report only after the leg
+    # completes its lift, extension and return, so keep the firmware timeout.
+    if a.kind != 'mj' or os.environ.get('SIM_PHYS_PROBE', '0') in ('0', ''):
+        ur.PROBE_REPLY_S = 2.0
     exp_follow.open_link = lambda args: link
     builtins.input = lambda prompt='': (print(prompt + ' [sim: t]') or 't') if 't / k' in prompt else ''
 
@@ -95,7 +98,7 @@ def main():
     err = None
     try:
         exp_follow.run_lap(a.which, a.which, cal=(a.which == 'exp4_formal'))
-    except BaseException as e:          # a stopped lap is a result too
+    except (Exception, SystemExit) as e:  # keep diagnostics without hiding a failed invocation
         err = repr(e)
         print('lap ended with', err, flush=True)
     info = dict(kind=a.kind, seed=a.seed, course=a.course, nominal=a.nominal, error=err,
@@ -106,6 +109,8 @@ def main():
         json.dump(info, open(os.path.join(made['dir'], 'sim.json'), 'w'), indent=1)
     print(f'sim: {clock.t / 60:.1f} simulated min in {(_wall.time() - t0) / 60:.1f} real min; '
           f'truth end X={link.X:.0f} Y={link.Y:.0f} yaw={link.yaw:.1f}; folder {made.get("dir")}', flush=True)
+    if err is not None:
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':

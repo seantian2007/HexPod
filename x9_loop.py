@@ -290,8 +290,8 @@ class LoopFollower(x8.Follower):
         if self.ekf is not None:
             self.ekf.x[1] -= change              # the 'slip' was this much heading error
             if abs(change) <= 4.0:               # heading was right: the slip is real (X8 wall A ~32)
-                self._n_check = self.ekf.n + EKF_CHECK_OK
-            self.bot.drift_deg = self.ekf.n
+                self._n_check = self.ekf.steering_neutral(self.a.step) + EKF_CHECK_OK
+            self.bot.drift_deg = self.ekf.steering_neutral(self.a.step)
         if abs(change) > 2.0:
             if self.walls:
                 self.cur['yaw'] = self.wall_yaw
@@ -328,7 +328,8 @@ class LoopFollower(x8.Follower):
         last = self.steps[-1] if self.steps else {}
         if last.get('ev') == 'walk':
             self._sat = self._sat + 1 if last.get('phi', 0) >= x8.EKF_PHI[1] - 0.05 else 0
-        if not self.need_align and (self.ekf.n > self._n_check or self._sat >= EKF_SAT_WALKS):
+        needed = self.ekf.steering_neutral(self.a.step)
+        if not self.need_align and (needed > self._n_check or self._sat >= EKF_SAT_WALKS):
             self.log(ev='heading_check', n=round(self.ekf.n, 1), sat=self._sat)
             self.need_align = True
             self._heading_check = True
@@ -612,12 +613,15 @@ class LoopFollower(x8.Follower):
     def new_heading(self):
         if self.a.ctrl == 'ekf':
             self.bot.drift_deg = self.slip_prior()
+            if self.motion_table is not None:
+                prior = x8.GapEKF(self.a.gap, n0=self.bot.drift_deg, motion_table=self.motion_table)
+                self.bot.drift_deg = prior.steering_neutral(self.a.step)
 
     def ekf_start(self, gap):
         if self.a.ctrl == 'ekf' and gap is not None and (self.ekf is None or self.new_wall):
-            self.ekf = x8.GapEKF(gap, n0=self.slip_prior())
+            self.ekf = x8.GapEKF(gap, n0=self.slip_prior(), motion_table=self.motion_table)
             self.new_wall = False
-            self.bot.drift_deg = self.ekf.n
+            self.bot.drift_deg = self.ekf.steering_neutral(self.a.step)
             return
         super().ekf_start(gap)
 
@@ -1165,7 +1169,7 @@ class LoopFollower(x8.Follower):
                 if not self.concave(g):
                     return
                 continue
-            res = self.ekf_step()
+            res = self.direct_step() if self.a.ctrl == 'direct' else self.ekf_step()
             if res == 'shallow':
                 if not self.shallow_side():
                     return

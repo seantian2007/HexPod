@@ -49,6 +49,7 @@ import numpy as np
 
 import x9_close
 from utils import score as scoring
+from utils.motion_model import sim_move, sim_table
 
 ABLATIONS = {
     # Dec 18 (Sean): no slope prior by default; only the weak s_w - 1 (sigma 0.5) regulariser, stated in the paper
@@ -65,38 +66,15 @@ ABLATIONS = {
     'incal': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True),
     'incal_L': dict(cal=True, slope=False, closure=True, fixed=False, INCAL=True, CALL_LOSS=True),
     # Dec 19: MuJoCo motion model (sim/data/sim_motion_table.json) as the odometry mean and covariance, no s_w
-    'sim_model': dict(cal=False, slope=False, closure=True, fixed=True, SIMODO=True),
-    # same, but the IK odometry with the sim's per-call covariance and s held at 1 (isolates the mean)
+    'sim_model': dict(cal=False, slope=False, closure=True, fixed=True, SIMODO=True, CALMOVE=False),
+    # IK odometry with the legacy covariance and s held at 1
     'ik_fixed1': dict(cal=False, slope=False, closure=True, fixed=True, FIX1=True),
+    # Same graph and whitening as sim_model, with the uncorrected translation mean.
+    'ik_simcov': dict(cal=False, slope=False, closure=True, fixed=True, SIMODO=True, SIM_IK_MEAN=True, CALMOVE=False),
+    'sim_frame': dict(cal=False, slope=False, closure=True, fixed=True, SIMODO=True, SIM_FRAMES=True, CALMOVE=False),
 }
 
 
-def sim_table(gait):
-    """Per-gait sim motion model: walk residual per mm vs steering phi, strafe / back-up ratios."""
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sim', 'data', 'sim_motion_table.json')
-    return json.load(open(path))[gait]
-
-
-def sim_move(T, bx, by):
-    """Commanded body-frame move (bx, by) of one frame -> (sim mean move, 2x2 covariance), body frame."""
-    if bx > 0 and abs(bx) >= abs(by) * 0.3 or (bx > 0 and abs(by) < 1e-9):
-        D = math.hypot(bx, by)
-        phi = math.degrees(math.atan2(by, bx))
-        tab = T['walk']
-        ps = [t['phi'] for t in tab]
-        phi_c = min(max(phi, ps[0]), ps[-1])
-        a = np.interp(phi_c, ps, [t['along'] for t in tab]); c = np.interp(phi_c, ps, [t['across'] for t in tab])
-        sa = np.interp(phi_c, ps, [t['sd_along'] for t in tab]); sc = np.interp(phi_c, ps, [t['sd_across'] for t in tab])
-        e = np.array([bx, by]) / D; ep = np.array([-e[1], e[0]])
-        mean = np.array([bx, by]) + D * (a * e + c * ep)
-        R = np.column_stack([e, ep])
-        cov = R @ np.diag([sa ** 2, sc ** 2]) @ R.T * (D / 51.0)
-        return mean, cov
-    if bx < 0 and abs(bx) >= abs(by):
-        k = T['back']; D = abs(bx)
-        return np.array([bx * k['ratio'], D * k['cross_per_mm']]), np.diag([k['sd'] ** 2, k['sd'] ** 2]) * (D / 51.0)
-    k = T['strafe_left'] if by > 0 else T['strafe_right']; D = abs(by)
-    return np.array([D * k['cross_per_mm'], by * k['ratio']]), np.diag([k['sd'] ** 2, k['sd'] ** 2]) * (D / 51.0)
 # noise model (mm, deg): from the X5 / X8 / X9 statistics
 SIG_SIDE = 3.0          # side / A / P contact (X5 residual std 2.8)
 SIG_FRONT = 5.0         # front contact (X8a residual std 5)
@@ -268,6 +246,19 @@ def flag(k):
         return ENV['BE_' + k] not in ('0', '')
     return OPT_DEFAULTS.get(k, False)
 
+def logged_translations(events, frames):
+    """Map complete logged translations to (start row, end row, action, body odometry)."""
+    for event in events:
+        if event.get('ev') != 'motion_end' or event.get('action') not in ('walk', 'back', 'strafe'):
+            continue
+        start, end, odo = event.get('start_frame'), event.get('end_frame'), event.get('odo_mm')
+        if start is None or end is None or odo is None or start >= end or not np.isfinite(odo).all():
+            continue
+        a, b = np.searchsorted(frames, [start, end])
+        if b < len(frames) and frames[a] == start and frames[b] == end:
+            yield int(a), int(b), event['action'], odo
+
+
 def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.clear()
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
@@ -275,6 +266,9 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     rc = cfg.get('robot', {})
     gait = (cfg.get('args') or {}).get('gait') or 'tripod'      # runs before Dec 15 16:13 walked tripod
     SIMT = sim_table(gait) if flag('SIMODO') else None
+    calls = ({a: (b, action, odo) for a, b, action, odo in logged_translations(evs, F['frame'])}
+             if SIMT is not None and not flag('SIM_FRAMES') else {})
+    sim_calls_used = 0
     side_y = cfg.get('x9', {}).get('SIDE_Y', 260.4)
     l1x, l1y = cfg.get('x8', {}).get('L1_X', 225.5), cfg.get('x9', {}).get('L1_Y', 130.2)
     p_slope, p_off = rc.get('PROBE_SLOPE', 0.89), rc.get('PROBE_OFFSET', 20.0)
@@ -434,6 +428,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         lat_tot = 0.0
         y0 = fr.yaw[ia]
         turn_max = 0.0
+        call_end = ia
         for t in range(ia + 1, ib + 1):
             dxw = F['odo_x'][t] - F['odo_x'][t - 1]
             dyw = F['odo_y'][t] - F['odo_y'][t - 1]
@@ -447,10 +442,20 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 bx, by = math.hypot(bx, by), 0.0
             if ENV.get('BE_CALLC') and F['vx'][t] > 1e-3 and F['vx'][t - 1] <= 1e-3:
                 bx += float(ENV['BE_CALLC'])           # fixed extra travel per forward walk call (mm)
-            if SIMT is not None and (abs(bx) > 1e-6 or abs(by) > 1e-6):
-                Rm_ = np.array([[c, -s], [s, c]])
-                mu_, cv_ = sim_move(SIMT, bx, by) if (walking or abs(bx) >= abs(by)) else sim_move(SIMT, 0.0, by)
-                simU += Rm_ @ mu_; Msim += Rm_ @ cv_ @ Rm_.T
+            if SIMT is not None and t > call_end:
+                # Whole calls are valid factors only when both endpoints are
+                # inside this segment. Old and incomplete logs replay by frame.
+                call = calls.get(t - 1)
+                if call is not None and call[0] <= ib:
+                    call_end, action, odo = call
+                    mu_, cv_ = sim_move(SIMT, *odo, action=action)
+                    simU += rot(d) @ (odo if flag('SIM_IK_MEAN') else mu_)
+                    Msim += rot(d) @ cv_ @ rot(d).T
+                    sim_calls_used += 1
+                elif abs(bx) > 1e-6 or abs(by) > 1e-6:
+                    mu_, cv_ = sim_move(SIMT, bx, by) if (walking or abs(bx) >= abs(by)) else sim_move(SIMT, 0.0, by)
+                    simU += rot(d) @ ([bx, by] if flag('SIM_IK_MEAN') else mu_)
+                    Msim += rot(d) @ cv_ @ rot(d).T
             if abs(F['vx'][t]) > 1e-3 and abs(F['vx'][t - 1]) <= 1e-3:     # a walk call starts here
                 if F['vx'][t] > 0:
                     callF += (c, s)
@@ -774,6 +779,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     info = dict(stops=len(stops), contacts=len(contacts), walls=walls, scale_walls=scale_walls,
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
+    info['motion_calls_used'] = sim_calls_used
     return G, x0, dict(LF=LF, P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
                        segs=segs, shift_r=shift_r, SHB=SHB, SHS=SHS), info
 
@@ -936,12 +942,19 @@ def report(folder, truth='dec12_course.json', only=None, verbose=False, start_wa
     for name, abl in ABLATIONS.items():
         if only and name not in only:
             continue
+        if abl.get('SIMODO') and (cfg.get('args') or {}).get('gait') == 'wave':
+            print(f'{name}: no motion table for wave gait, skipping')
+            continue
         G, x0, V, info = build(cfg, evs, F, fmap, abl)
+        if abl.get('SIMODO'):
+            print(f"{name}: {info['motion_calls_used']} complete translation calls used")
         if name == 'full' or (only and len(only) == 1):
             print(f"back end: {info['stops']} poses, {info['contacts']} contacts, walls {info['walls']}, "
                   f"{info['n_vars']} variables, {info['n_factors']} factors, slope priors {info['n_slope']}, "
                   f"corner calibrations {info['n_cal']}, loop closed at corner {info['closed_at']}")
         r, x = report_one(name, G, x0, V, info, tr, verbose)
+        if abl.get('SIMODO'):
+            r['motion_calls_used'] = info['motion_calls_used']
         results.append(r)
     # table
     print(f"\n{'map':>17} {'len rms %':>9} {'turn rms':>8} {'corner cm':>9} {'NEES':>6}  wall length errors %")

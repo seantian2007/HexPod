@@ -296,6 +296,12 @@ def parse(desc, cal):
     ap.add_argument('--seek-max', type=float, default=250)
     ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
     ap.add_argument('--max-steps', type=int, default=400)
+    ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
+                    help='direct side-gap feedback or online GapEKF')
+    ap.add_argument('--fixed-side-rate', action='store_true',
+                    help='use the same scheduled side-probe interval for front-end comparisons')
+    ap.add_argument('--gap-model', choices=['kinematic', 'sim'], default=None,
+                    help='GapEKF motion prediction (default: sim for formal ripple runs with fixed odometry)')
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='fixed')
     ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
@@ -336,7 +342,13 @@ def parse(desc, cal):
         ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
     add_link_args(ap)
     a = ap.parse_args()
-    a.ctrl = 'ekf'
+    if a.gap_model is None:
+        a.gap_model = 'sim' if a.front_end == 'ekf' and cal and a.gait == 'ripple' and a.odo == 'fixed' else 'kinematic'
+    if a.gap_model == 'sim' and (a.gait != 'ripple' or a.odo != 'fixed'):
+        ap.error('--gap-model sim requires ripple gait and fixed odometry')
+    if a.front_end == 'direct' and a.gap_model == 'sim':
+        ap.error('--gap-model sim requires --front-end ekf')
+    a.ctrl = a.front_end
     if not cal:
         a.cal_n, a.cal_step, a.no_backend = 0, 0.0, True
     else:
