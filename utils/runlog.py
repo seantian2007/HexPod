@@ -103,10 +103,15 @@ class RunLog:
         orig = bot.probe
 
         def probe(side='L', thresh_ma=150, max_mm=95, lift_mm=50, v_fast=20, slow_from=0, reach=None):
+            frame_start = self.frame_no()
             r = orig(side, thresh_ma, max_mm, lift_mm, v_fast, slow_from, reach)
             f = self.link.frame or {}
+            r['probe_frame'] = int(f['frame']) if 'frame' in f else None
             self.ev('probe', side=side, lift=lift_mm, max_mm=max_mm, v_fast=v_fast, reach=reach,
-                    contact=int(r['contact']), ext=r['ext'], gap=r['gap'], x=r.get('x'), by=r.get('by'),
+                    thresh_ma=thresh_ma, slow_from=slow_from,
+                    frame_start=frame_start, frame_end=r['probe_frame'],
+                    contact=int(r['contact']), ext=r['ext'], gap=r['gap'], by=r.get('by'),
+                    x=r.get('x'), y=r.get('y'), z=r.get('z'), contact_point=r.get('contact_point'),
                     base=r.get('base'), peak=r.get('peak'),
                     odo=[f.get('odo_x'), f.get('odo_y'), f.get('odo_yaw')], imu_yaw=f.get('imu_yaw'))
             return r

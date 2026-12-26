@@ -40,6 +40,7 @@ import time
 from utils.corner_cal import body_u
 from utils.esp_link import add_link_args, open_link
 from utils.motion_model import sim_move, sim_table
+from utils.contact_geometry import CONTACT_SIGMA, TOE_L1
 from utils.robot import DRIFT_DEG, FAST_V, SWEEP_X0, Robot, ext_for
 
 TOE_RADIUS = 260.0      # body centre -> any toe while standing (mm): the circle the toes sweep when turning
@@ -71,7 +72,6 @@ STRAFE_MIN = 12.0       # mm, smallest one: run 183719 (STRAFE_SCALE_L 0.6) sent
                         # the gap never moved (37-40 mm): too short to get through a gait cycle. Dec 13 fix 7: 20 -> 12,
                         # since STRAFE_SCALE_L/_R now turn 12 mm into 13-16 mm commanded; a fixed 20 ping-ponged
                         # (lap 2 at H: gap 7.6 -> -20 -> 36.9 -> +20 -> 18.9)
-START_ASK_DEG = 4.0     # align(): a start A/P bigger than this asks you (t = turn / k = keep heading)
 DRIFT_GAIN = 0.6        # adapt walk's slip compensation by this share of the slip measured between side probes
                         # 0.3 -> 0.6 (2026-11-28): at the X8 start the robot slides out 9-27 deg (open floor 1-3),
                         # it must catch up within 1-2 side probes
@@ -120,10 +120,11 @@ class GapEKF:
     residual rightward rotation of the table prediction. Both models let n drift slowly.
     Measurement: a side probe gives g directly (noise EKF_R)."""
 
-    def __init__(self, g, n0=EKF_N0, sig_n0=EKF_SIG_N0, motion_table=None):
+    def __init__(self, g, n0=EKF_N0, sig_n0=EKF_SIG_N0, motion_table=None, gap_sigma=EKF_R):
         self.motion_table = motion_table
+        self.gap_var = gap_sigma ** 2
         self.x = [float(g), float(n0)]
-        self.P = [[EKF_R ** 2, 0.0], [0.0, sig_n0 ** 2]]
+        self.P = [[self.gap_var, 0.0], [0.0, sig_n0 ** 2]]
 
     @property
     def g(self):
@@ -144,7 +145,7 @@ class GapEKF:
     def reset_gap(self, g):
         """After a strafe the gap is re-measured, the slip estimate stays."""
         self.x[0] = float(g)
-        self.P = [[EKF_R ** 2, 0.0], [0.0, self.P[1][1]]]
+        self.P = [[self.gap_var, 0.0], [0.0, self.P[1][1]]]
 
     def predict(self, D, phi, odometry=None):
         if D <= 0:
@@ -171,7 +172,7 @@ class GapEKF:
 
     def innovation(self, z):
         """(r, S): measured - predicted gap and its variance."""
-        return z - self.x[0], self.P[0][0] + EKF_R ** 2
+        return z - self.x[0], self.P[0][0] + self.gap_var
 
     def update(self, z):
         r, S = self.innovation(z)
@@ -220,6 +221,8 @@ def front_gap(ext):
 class Follower:
     def __init__(self, bot, a):
         self.bot, self.a = bot, a
+        self.toe_contacts = getattr(bot, 'probe_model', 'legacy') == 'toe'
+        self.gap_sigma = CONTACT_SIGMA if self.toe_contacts else EKF_R
         self.k = 0
         self.dist = 0.0            # real mm walked along the current wall
         self.steps, self.corners = [], []
@@ -266,6 +269,11 @@ class Follower:
                 self.need_align = True
         self.trend_ref = (self.dist, gap)
 
+    def front_distance(self, contact):
+        if self.toe_contacts:
+            return contact['contact_point'][0] - TOE_L1[0]
+        return front_gap(contact['ext'])
+
     def front(self):
         """Front probe, confirmed. X8 run 5: a front probe with nothing ahead 'touched' (rise 152, 171 mA
         on the last 2 frames, threshold 150): single-frame noise reaches ~220 mA in this run, while a
@@ -297,8 +305,12 @@ class Follower:
         else:
             return dict(f, left=False)
         left = f['ext'] > fwd + 1.0
-        if left:                           # wall point: the toe at the bend, then out to the left
-            f = dict(f, left=True, bx=L1_X + fwd, by=L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET))
+        if left:
+            if self.toe_contacts:
+                bx, by, _ = f['contact_point']
+            else:
+                bx, by = L1_X + fwd, L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET)
+            f = dict(f, left=True, bx=bx, by=by)
         else:
             f = dict(f, left=False)
         return f
@@ -307,7 +319,8 @@ class Follower:
         """Side probe, fast until SIDE_MARGIN short of where the last gap says the wall is."""
         kw = {}
         if self.last_gap is not None:
-            kw = dict(v_fast=FAST_V, slow_from=ext_for(self.last_gap) - SIDE_MARGIN)
+            expected = self.last_gap if self.toe_contacts else ext_for(self.last_gap)
+            kw = dict(v_fast=FAST_V, slow_from=expected - SIDE_MARGIN)
         r = self.bot.probe('L', **kw)
         self.prev_gap = self.last_gap
         self.last_gap = r['gap'] if r['contact'] else None
@@ -323,7 +336,8 @@ class Follower:
         if self.a.ctrl != 'ekf' or gap is None:
             return
         if self.ekf is None or self.new_wall:
-            self.ekf = GapEKF(gap, motion_table=self.motion_table)
+            self.ekf = GapEKF(gap, motion_table=self.motion_table,
+                              gap_sigma=self.gap_sigma)
             self.new_wall = False
         else:
             self.ekf.reset_gap(gap)
@@ -383,7 +397,7 @@ class Follower:
         while done < dist - 1:
             f = self.front()
             if f['contact']:
-                return done, front_gap(f['ext'])
+                return done, self.front_distance(f)
             done += self.walk(min(FRONT_SAFE, dist - done))
         return done, None
 
@@ -417,20 +431,6 @@ class Follower:
         if w is None:
             return None
         turned = 0.0
-        if self.wall_yaw is None and abs(w['deg']) > START_ASK_DEG:
-            # 2026-11-28: at the X8 start A/P read -9.4 / -11.6 / -22 deg with the robot placed
-            # parallel, but ap_cal at the same spot read +0.5 / +1.8. Until that is explained,
-            # a big START reading is checked by hand (ruler) before the robot turns on it.
-            print(f"  START A/P says {w['deg']:+.1f} deg (gap A {w['gap_a']:.0f} mm front, P {w['gap_p']:.0f} mm rear;"
-                  f" + = nose away from the wall).")
-            print('  Check with a ruler. t = turn by it, k = keep the heading (robot really is parallel)')
-            ans = ''
-            while ans not in ('t', 'k'):
-                ans = input('  t / k: ').strip().lower()
-            self.log(ev='start_ap', angle=round(w['deg'], 1), gap_a=round(w['gap_a'], 1),
-                     gap_p=round(w['gap_p'], 1), choice=ans)
-            if ans == 'k':
-                w = dict(w, deg=0.0)
         if abs(w['deg']) > 2.0:
             turned = self.bot.turn(w['deg'])
         self.wall_yaw = self.bot.yaw() + (w['deg'] - turned)   # parallel: what is left of the turn
@@ -494,12 +494,14 @@ class Follower:
             self.prev_gap = gap = SWEEP_GAP_MIN
             self.log(ev='sweep_strafe_out', gap=round(gap, 1))
         retried = False
+        self._end_point = None
         self._end_confirmed = False              # Dec 18: the sweep touched the end face (x9 convex uses it)
         for k in range(3):
             sw = self._sweep()
             if sw['state'] == 'end':
                 past = max(sw['past'], -SWEEP_X0)
                 self._end_confirmed = True
+                self._end_point = sw.get('r', {}).get('contact_point')
                 return self.edge_cal(past) if self.edge_cal_n > 0 else past
             if sw['state'] == 'none':
                 # Dec 13: the side probe runs every 2nd walk, so the end can be up to ~140 mm back while
@@ -511,6 +513,7 @@ class Follower:
                     if sw['state'] == 'end':
                         past = max(sw['past'], -SWEEP_X0)
                         self._end_confirmed = True
+                        self._end_point = sw.get('r', {}).get('contact_point')
                         return self.edge_cal(past) if self.edge_cal_n > 0 else past
                 # the last side probe <= 100 mm back still touched, so the end cannot be further
                 # back than that: if the sweep found nothing, under-walk rather than overshoot
@@ -754,7 +757,7 @@ class Follower:
                         continue
             f = self.front()
             if f['contact']:
-                g = front_gap(f['ext'])
+                g = self.front_distance(f)
                 self.log(ev='front', ext=f['ext'], gap=round(g, 1))
                 if not self.concave(g):
                     return

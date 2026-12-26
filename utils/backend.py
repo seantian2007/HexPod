@@ -1,6 +1,6 @@
 """Offline back end (Dec 12): factor-graph smoothing of one lap from the raw log of exp3 / exp4.
 
-    python3 -m utils.backend logs/exp4_formal_<stamp>/                    # all ablations, vs dec12_course.json
+    python3 -m utils.backend logs/exp4_formal_<stamp>/                    # default model for the recorded run
     python3 -m utils.backend logs/exp4_formal_<stamp>/ --only full no_cal
     python3 -m utils.backend logs/exp4_formal_<stamp>/ --truth ""          # no tape comparison
 
@@ -48,6 +48,7 @@ import os
 import numpy as np
 
 import x9_close
+from utils.contact_geometry import CONTACT_SIGMA
 from utils import score as scoring
 from utils.motion_model import sim_move, sim_table
 
@@ -89,6 +90,7 @@ SIG_CAL_MIN = 0.02      # floor on a corner calibration's sigma
 SIG_CAL_ONE = 0.08      # a calibration with a single move
 SIG_WEAK = 0.5
 SIG_ODO_K = 1.3        # Dec 13: odometry sigmas x this (lap 1 NEES 2.3 / 0.46 at 1.0; one factor for both)
+TOE_TURN_SIGMA = 30.0   # mm, initial uncertainty for unmodeled translations during turns
 MAX_LIFT_CONTACT = 55   # side contacts from higher (wall-height) probes creep: not used
 
 
@@ -264,6 +266,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
     fr = Frames(F)
     rc = cfg.get('robot', {})
+    toe_model = cfg.get('probe_model') == 'toe'
+    toe_odometry = toe_model and flag('SIMODO')
     gait = (cfg.get('args') or {}).get('gait') or 'tripod'      # runs before Dec 15 16:13 walked tripod
     SIMT = sim_table(gait) if flag('SIMODO') else None
     calls = ({a: (b, action, odo) for a, b, action, odo in logged_translations(evs, F['frame'])}
@@ -277,7 +281,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     fa, fb = gains['front']['a'], gains['front']['b']
     sm = cfg.get('slope_model') or {'A': 1.03, 'B': 0.16, 'sigma': 0.06}
     sl, sr = rc.get('STRAFE_SCALE_L', 0.6), rc.get('STRAFE_SCALE_R', 0.83)
-    shift_r = rc.get('TURN_SHIFT_R', [-37.5, -50.0])
+    shift_r = [0.0, 0.0] if toe_odometry else rc.get('TURN_SHIFT_R', [-37.5, -50.0])
     odo_fixed = 1.0 if (flag('FIX1') or flag('SIMODO')) else rc.get('ODO_SCALE', 0.955)
 
     # loop closure: wall index mapping
@@ -317,17 +321,25 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 continue
             if flag('TOUCH_DROP') and (e.get('ext') or 0.0) < 1.0:
                 continue        # the toe touched at once: the leg started in contact, the gap is only an upper bound
-            g = (e['ext'] - p_off) / p_slope
-            x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
-            contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=(x, side_y + g), sig=SIG_SIDE, side=s))
+            if toe_model:
+                if e.get('contact_point') is None:
+                    continue
+                f, sig = e['contact_point'][:2], CONTACT_SIGMA
+            else:
+                g = (e['ext'] - p_off) / p_slope
+                x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
+                f, sig = (x, side_y + g), SIG_SIDE
+            contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=f, sig=sig, side=s))
         elif s == 'S' and flag('SWEEP'):
             # convex-corner sweep: the toe touched the END FACE (= the next wall) `past` mm behind the body
             # centre, just beyond the old wall line (x8_follow.sweep: body (-past, SIDE_Y + gap + ~25))
             past = sweep_past.get(e['frame'])
             if past is not None:
-                contacts.append(dict(frame=e['frame'], wall=wmap(e['wall'] + 1), f=(-past, side_y + 25.0),
-                                     sig=float(ENV.get('SIG_SWEEP', '5')), side='S'))
-        elif s == 'G' and flag('GPARSE'):
+                f = e.get('contact_point') if toe_model else (-past, side_y + 25.0)
+                if f is not None:
+                    contacts.append(dict(frame=e['frame'], wall=wmap(e['wall'] + 1), f=f[:2],
+                                         sig=float(ENV.get('SIG_SWEEP', str(CONTACT_SIGMA if toe_model else 5))), side='S'))
+        elif not toe_model and s == 'G' and flag('GPARSE'):
             nxt = probes[i + 1] if i + 1 < len(probes) else None
             if nxt and nxt['side'] == 'G' and not nxt.get('cal') and nxt.get('reach') == e.get('reach'):
                 skip.add(i + 1)
@@ -339,7 +351,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                     else:
                         f = (l1x + (ext - fb) / fa, l1y)
                     contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=f, sig=8.0, side='G'))
-        elif s == 'F':
+        elif not toe_model and s == 'F':
             nxt = probes[i + 1] if i + 1 < len(probes) else None
             if nxt and nxt['side'] == 'F' and not nxt.get('cal'):
                 skip.add(i + 1)
@@ -347,6 +359,12 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                     g = (nxt['ext'] - fb) / fa
                     contacts.append(dict(frame=nxt['frame'], wall=wmap(e['wall'] + 1), f=(l1x + g, l1y),
                                          sig=SIG_FRONT, side='F'))
+    if toe_model:
+        for e in evs:
+            if e.get('ev') != 'front_contact' or e.get('probe_frame') is None or e.get('cal'):
+                continue
+            contacts.append(dict(frame=e['probe_frame'], wall=wmap(e['observed_wall']), f=e['contact_point'][:2],
+                                 sig=CONTACT_SIGMA, side=e['side']))
     # R3 rear line (probe 'B'): the run's config line, or BE_R3A / BE_R3B (Dec 13: lap 2 ran with the L3 line
     # 0.62 copied to R3; the forward moves of its rear blocks against the front blocks give a ~1.30)
     r3 = (gains.get('rear_r3') or gains.get('rear') or {}) if isinstance(gains, dict) else {}
@@ -544,7 +562,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     lf0, lb0 = float(ENV.get('LF0', '10')), float(ENV.get('LB0', '10'))
     if not flag('CALL_LOSS'):
         lf0 = lb0 = 0.0
-    sback0 = float(ENV.get('SBACK_FIX', ENV.get('SBACK0', '0.75')))
+    sback0 = 1.0 if toe_odometry else float(ENV.get('SBACK_FIX', ENV.get('SBACK0', '0.75')))
     sl0, sr0 = (float(ENV.get('SL_FIX', sl)), float(ENV.get('SR_FIX', sr)))
 
     # ---- initial values: dead reckoning with the prior scales
@@ -578,6 +596,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 if ga and gb and ga[0] == gb[0] and abs(sg['dyaw']) < 5:
                     dx = (ga[1] - gb[1]) if ga[0] == 'F' else (gb[1] - ga[1])
                     loc = np.array([dx, loc[1]])
+            if toe_odometry:
+                loc = sg['simU']
             p = p + rot(psi) @ loc
             psi = psi + math.radians(sg['dyaw'])
     fm_walls = {w['n']: w for w in (fmap.get('walls') or [])}
@@ -619,7 +639,9 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         sts = 0.0
         if turned:
             sts = SIG_TURN_SHIFT if dyaw < 0 or not flag('SHIFT_BIG') else float(ENV.get('SIG_SHIFT_L', '10'))
-            if flag('SHIFT_EST'):
+            if toe_odometry:
+                sts = TOE_TURN_SIGMA
+            elif flag('SHIFT_EST'):
                 sts = float(ENV.get('SIG_SHIFT_EST', '12'))
             sx, sy = math.hypot(sx, sts), math.hypot(sy, sts)
         strafe = sg['strafe']
@@ -683,7 +705,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 continue
             G.add(P[k] + WL[c['wall']], con, c['sig'], 'contact')
     n_slope = n_cal = 0
-    if 'SBACK_FIX' in ENV or not flag('SBACK'):
+    if toe_odometry or 'SBACK_FIX' in ENV or not flag('SBACK'):
         G.add([SB], lambda v, s=sback0: v[0] - s, 1e-4, 'fixed')
     else:
         G.add([SB], lambda v, s=sback0: v[0] - s, float(ENV.get('SBACK_SIG', '0.3')), 'sback')
@@ -933,14 +955,18 @@ def plot(path, results, truth):
     return path
 
 
-def report(folder, truth='dec12_course.json', only=None, verbose=False, start_wall=None):
+def report(folder, truth=None, only=None, verbose=False, start_wall=None):
     cfg, evs, F, fmap = load_run(folder)
+    if truth is None:
+        truth = (cfg.get('args') or {}).get('truth')
+    if only is None and cfg.get('probe_model') == 'toe':
+        only = ['sim_model']
     tr = json.load(open(truth)) if truth and os.path.exists(truth) else None
     if tr and start_wall:                        # a run that started on another wall than the truth's first
         tr = scoring.rotate_truth(tr, start_wall)
     results = frontend_result(fmap, tr)
     for name, abl in ABLATIONS.items():
-        if only and name not in only:
+        if only is not None and name not in only:
             continue
         if abl.get('SIMODO') and (cfg.get('args') or {}).get('gait') == 'wave':
             print(f'{name}: no motion table for wave gait, skipping')
@@ -996,12 +1022,14 @@ def report(folder, truth='dec12_course.json', only=None, verbose=False, start_wa
 def main():
     ap = argparse.ArgumentParser(description='offline factor-graph back end on an exp3 / exp4 run folder')
     ap.add_argument('folder')
-    ap.add_argument('--truth', default='dec12_course.json', help='course tape json ("" = none)')
-    ap.add_argument('--only', nargs='*', choices=list(ABLATIONS), help='only these ablations')
+    ap.add_argument('--truth', help='course tape JSON (default: run config, empty to disable)')
+    ablations = ap.add_mutually_exclusive_group()
+    ablations.add_argument('--only', nargs='+', choices=list(ABLATIONS), help='only these ablations')
+    ablations.add_argument('--all', action='store_true', help='run all ablations')
     ap.add_argument('-v', action='store_true', help='print the solver iterations')
     ap.add_argument('--start-wall', help="the truth wall the run started on, e.g. B (default: the truth's first)")
     a = ap.parse_args()
-    report(a.folder.rstrip('/'), a.truth or None, a.only, a.v, a.start_wall)
+    report(a.folder.rstrip('/'), a.truth, list(ABLATIONS) if a.all else a.only, a.v, a.start_wall)
 
 
 if __name__ == '__main__':

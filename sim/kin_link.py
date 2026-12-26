@@ -22,6 +22,8 @@ def seg_hit(o, d, a, b):
 
 
 import os
+
+from utils.contact_geometry import TOE_L1, TOE_L2
 GAIN_SD = float(os.environ.get('SIM_GAIN_SD', '0'))
 WARP = float(os.environ.get('SIM_WARP', '1'))
 SBIAS = float(os.environ.get('SIM_SBIAS', '0'))
@@ -182,13 +184,56 @@ class SimLink:
             best = min(best, math.hypot(self.X - ax_ - t * vx, self.Y - ay_ - t * vy))
         return best
 
+    def _toe_probe(self, side, max_mm, reach, lift, noise):
+        """Ray cast along the firmware's commanded toe path, in body coordinates."""
+        z = TOE_L2[2] + lift
+        max_mm = max(10.0, min(max_mm, {'G': 135.0, 'S': 130.0}.get(side, 95.0)))
+
+        def ray(x, y, dx, dy, limit, offset=0.0, why='thr'):
+            # Cast from behind the standing toe along the same line so a toe
+            # already across the wall registers a contact at zero extension.
+            t = self._cast((x - 150 * dx, y - 150 * dy), (dx, dy), lift)
+            if t is None or t - 150 > limit:
+                return None
+            ext = min(limit, max(0.0, t - 150 + noise))
+            return ext + offset, (x + ext * dx, y + ext * dy, z), why
+
+        if side in ('L', 'A', 'P'):
+            return ray({'L': 0.0, 'A': 60.0, 'P': -60.0}[side], TOE_L2[1], 0, 1, max_mm)
+        if side in ('F', 'G'):
+            x, y = TOE_L1[:2]
+            fwd = max(40.0, min(reach or 75.0, 75.0))
+            limit = min(max_mm, fwd) if side == 'G' else max_mm
+            f = ray(x, y, 1, 0, limit)
+            if f is None and side == 'G' and max_mm > fwd:
+                f = ray(x + fwd, y, 0, 1, max_mm - fwd, offset=fwd)
+            return f
+        if side == 'S':
+            out = min(70.0, max(0.0, reach or 0.0))
+            f = ray(20.0, TOE_L2[1], 0, 1, out, why='reach')
+            if f is not None:
+                return 0.0, f[1], f[2]
+            # The sweep starts outside the tracked wall and moves back along it.
+            t = self._cast((20.0, TOE_L2[1] + out), (-1, 0), lift)
+            if t is not None and t <= max_mm:
+                ext = min(max_mm, max(0.0, t + noise))
+                return ext, (20.0 - ext, TOE_L2[1] + out, z), 'thr'
+        return None
+
     def _probe(self, side, max_mm, reach, lift_mm=50):
         self.probe_phase = 2
         self._log(f'probe {side}: start, thresh 150 mA, max {max_mm:.0f} mm, lift {lift_mm:.0f} mm')
         time.sleep(0.3 / WARP)
         noise = self.w.rng.gauss(0, 2.5)
         by, contact, ext = 'thr', False, max_mm
-        if side in ('L', 'A', 'P'):
+        point = None
+        toe_model = getattr(self, 'probe_model', 'legacy') == 'toe'
+        if toe_model and side in ('L', 'A', 'P', 'F', 'G', 'S'):
+            hit = self._toe_probe(side, max_mm, reach, lift_mm, noise)
+            if hit is not None:
+                ext, point, by = hit
+                contact = True
+        elif side in ('L', 'A', 'P'):
             x = {'L': 0, 'A': 60, 'P': -60}[side]
             # toe height from the commanded lift (inverse of robot.lift_for)
             toe_h = 20 + (lift_mm - 42.5) * 35 / 20 if lift_mm <= 62.5 else 55 + (lift_mm - 62.5) * 45 / 42.5
@@ -238,11 +283,15 @@ class SimLink:
             if self._fcount % kf == 0:
                 print(f'      SIM: false F contact (ext 18, true {ext:.1f} contact {int(contact)})', flush=True)
                 contact, ext, by = True, 18.0, 'current'
+                if toe_model:
+                    point = (TOE_L1[0] + ext, TOE_L1[1], TOE_L1[2] + lift_mm)
         self.probe_phase = 0
         if self.w.rng.random() < DROP:
             print(f'      SIM: probe {side} result line dropped', flush=True)
             return
-        self._log(f'probe side={side} contact={int(contact)} ext={ext:.1f} x=nan base=600 peak=800 by={by}')
+        x, y, z = point if point is not None else (math.nan,) * 3
+        self._log(f'probe side={side} contact={int(contact)} ext={ext:.1f} '
+                  f'x={x:.1f} y={y:.1f} z={z:.1f} base=600 peak=800 by={by}')
 
     def _loop(self):
         dt = 0.02

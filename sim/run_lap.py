@@ -79,7 +79,7 @@ def main():
     if a.kind != 'mj' or os.environ.get('SIM_PHYS_PROBE', '0') in ('0', ''):
         ur.PROBE_REPLY_S = 2.0
     exp_follow.open_link = lambda args: link
-    builtins.input = lambda prompt='': (print(prompt + ' [sim: t]') or 't') if 't / k' in prompt else ''
+    builtins.input = lambda prompt='': ''
 
     # remember the run folder so sim.json lands next to the lap's files
     from utils import runlog

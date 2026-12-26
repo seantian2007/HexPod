@@ -43,6 +43,7 @@ import time
 
 import x8_follow as x8
 from utils.esp_link import add_link_args, open_link
+from utils.contact_geometry import TOE_L2
 from utils.robot import PROBE_DX, Robot
 import x9_close
 
@@ -215,12 +216,16 @@ class LoopFollower(x8.Follower):
     def _normal(w):
         return -math.sin(math.radians(w['yaw'])), math.cos(math.radians(w['yaw']))
 
+    @property
+    def side_toe_y(self):
+        return TOE_L2[1] if self.toe_contacts else SIDE_Y
+
     def _point(self, bx, gap, kind, wall=None):
         """A contact `gap` mm out from body x = bx -> wall point. On a wall whose line is known
         (yaw + offset), the walls are straight: the contact says where the BODY is across the wall,
         so the dead-reckoned pose is moved across onto it (lateral drift / slip never piles up)."""
         w = wall if wall is not None else self.cur
-        p = self._body_to_world(bx, SIDE_Y + gap)
+        p = self._body_to_world(bx, self.side_toe_y + gap)
         if self._mark is None and w.get('off') is not None:
             nx, ny = self._normal(w)
             e = nx * p[0] + ny * p[1] - w['off']
@@ -239,7 +244,7 @@ class LoopFollower(x8.Follower):
         return self.walls[-1]
 
     def new_wall_record(self):
-        self.walls.append(dict(n=len(self.walls), yaw=None, pts=self.pending, height=None,
+        self.walls.append(dict(n=len(self.walls), yaw=None, pts=[point[:3] for point in self.pending], height=None,
                                pose_start=[round(v) for v in self.pose]))
         self.pending = []
 
@@ -249,23 +254,30 @@ class LoopFollower(x8.Follower):
             self._point(0.0, r['gap'], 'L')
         return r
 
+    def _front_point(self, f):
+        """Append a confirmed front contact to the next wall."""
+        if self.toe_contacts:
+            bx, by, _ = f['contact_point']
+        elif f.get('left'):
+            bx, by = f['bx'], f['by']
+        else:
+            bx, by = x8.L1_X + self.front_distance(f), L1_Y
+        p = self._body_to_world(bx, by)
+        point = (round(p[0], 1), round(p[1], 1), 'G' if f.get('left') else 'F')
+        if self.toe_contacts:
+            point += (dict(side=f['side'], contact_point=f['contact_point'], probe_frame=f.get('probe_frame')),)
+        self.pending.append(point)
+
     def front(self):
         f = super().front()
         if f['contact']:
-            if f.get('left'):                    # side G past the bend: a wall ahead-left
-                p = self._body_to_world(f['bx'], f['by'])
-                self.pending.append((round(p[0], 1), round(p[1], 1), 'G'))
-            else:
-                g = x8.front_gap(f['ext'])
-                p = self._body_to_world(x8.L1_X + g, L1_Y)
-                self.pending.append((round(p[0], 1), round(p[1], 1), 'F'))
+            self._front_point(f)
         return f
 
     def front_g(self, fwd=x8.G_FWD):
         f = super().front_g(fwd)
-        if f['contact'] and f.get('left') and fwd != x8.G_FWD:   # the second, shorter-bend probe
-            p = self._body_to_world(f['bx'], f['by'])
-            self.pending.append((round(p[0], 1), round(p[1], 1), 'G'))
+        if f['contact'] and fwd != x8.G_FWD and (f.get('left') or self.toe_contacts):
+            self._front_point(f)
         return f
 
     def ap_points(self, w):
@@ -430,6 +442,16 @@ class LoopFollower(x8.Follower):
         prev = self.cur
         prev['length_odo'] = round(self.dist)
         moved = self._take_settle_points()
+        if self.toe_contacts and moved:
+            # Only send a front point to the graph after the new wall has been
+            # identified. Check isolated candidates against the settled line.
+            nx, ny = -math.sin(math.radians(self.wall_yaw)), math.cos(math.radians(self.wall_yaw))
+            offset = sum(nx * x + ny * y for x, y, *_ in moved) / len(moved)
+            self.pending = [p for p in self.pending if len(p) == 3 or abs(nx * p[0] + ny * p[1] - offset) <= SHIFT_MAX]
+        if self.toe_contacts:
+            for point in self.pending:
+                if len(point) == 4:
+                    self.bot._event('front_contact', observed_wall=len(self.walls), **point[3])
         self.new_wall_record()
         self.cur['yaw'] = self.wall_yaw
         # the new wall's line: from the front / sweep contact made BEFORE the turn if there is one
@@ -619,7 +641,8 @@ class LoopFollower(x8.Follower):
 
     def ekf_start(self, gap):
         if self.a.ctrl == 'ekf' and gap is not None and (self.ekf is None or self.new_wall):
-            self.ekf = x8.GapEKF(gap, n0=self.slip_prior(), motion_table=self.motion_table)
+            self.ekf = x8.GapEKF(gap, n0=self.slip_prior(), motion_table=self.motion_table,
+                                 gap_sigma=self.gap_sigma)
             self.new_wall = False
             self.bot.drift_deg = self.ekf.steering_neutral(self.a.step)
             return
@@ -873,12 +896,12 @@ class LoopFollower(x8.Follower):
         if f['ext'] <= x8.G_FWD + G_BEND_AHEAD:
             # touched within a few mm past the bend: the wall is (almost) straight ahead, a normal corner
             self.log(ev='shallow_bend_ahead', ext=f['ext'])
-            return self.concave(x8.front_gap(x8.G_FWD))
+            return self.concave(self.front_distance(f) if self.toe_contacts else x8.front_gap(x8.G_FWD))
         g2 = self.front_g(x8.G_FWD2)
         theta = None
         if g2['contact'] and not g2.get('left'):
             self.log(ev='shallow_ahead', ext=g2['ext'])     # the wall is straight ahead after all
-            return self.concave(x8.front_gap(g2['ext']))
+            return self.concave(self.front_distance(g2))
         if g2['contact']:
             q2 = self.pending[-1]
             theta = x9_close.wrap(math.degrees(math.atan2(q1[1] - q2[1], q1[0] - q2[0])) - yaw_old)
@@ -894,7 +917,9 @@ class LoopFollower(x8.Follower):
                 f4 = self.bot.probe('F', max_mm=min(95.0, f3['ext'] + 15), lift_mm=x8.FRONT_LIFT)
                 if f4['contact']:
                     self.log(ev='shallow_front_ahead', ext=f4['ext'])
-                    return self.concave(x8.front_gap(f4['ext']))
+                    if self.toe_contacts:
+                        self._front_point(f4)
+                    return self.concave(self.front_distance(f4))
         if theta is not None and -theta > SHALLOW_STEEP:
             self.log(ev='shallow_steep', theta=round(theta, 1))
             self._ignore_left = True             # a normal corner ahead: the straight probe will meet it
@@ -980,8 +1005,12 @@ class LoopFollower(x8.Follower):
             self.strafe(-moved)
         # the wall END point: the sweep touched the end face `past` mm behind L2, ~gap beyond the line
         g = self.prev_gap if self.prev_gap is not None else self.a.gap
-        p = self._body_to_world(-past, SIDE_Y + g)
-        self.pending.append((round(p[0], 1), round(p[1], 1), 'S'))
+        if self.toe_contacts and self._end_point is not None:
+            p = self._body_to_world(*self._end_point[:2])
+            self.pending.append((round(p[0], 1), round(p[1], 1), 'S'))
+        elif not self.toe_contacts:
+            p = self._body_to_world(-past, SIDE_Y + g)
+            self.pending.append((round(p[0], 1), round(p[1], 1), 'S'))
         go = max(0.0, x8.TOE_RADIUS + self.a.gap - past - self.a.clear_short)
         walked, fg = self.walk_watching(go)
         self.log(ev='clear', past=round(past, 1), go=round(go), walked=round(walked))
@@ -1004,6 +1033,10 @@ class LoopFollower(x8.Follower):
                 self.pending.pop()
             print(f'  wall {fg:.0f} mm ahead while passing the "wall end": a concave corner after all')
             return self.concave(fg)
+        if self.toe_contacts:
+            # The confirmed sweep found the next wall. A hit straight ahead
+            # while clearing is only an obstacle to the clearing motion.
+            self.pending = [p for p in self.pending if p[2] == 'S']
         self.mark()
         self.bot.turn(90)
         self.wall_yaw = None
@@ -1018,7 +1051,7 @@ class LoopFollower(x8.Follower):
         # started yet": stop walking and strafe toward it (the seek below). The new wall starts
         # as far ahead as the body centre was from the old wall line.
         n_pend = len(self.pending)
-        start = SIDE_Y + g + max(0.0, go - walked_clear)   # dead reckoning: where the new wall begins
+        start = self.side_toe_y + g + max(0.0, go - walked_clear)   # dead reckoning: where the new wall begins
         walked, fg = self.walk_watching(ENTER_BLIND)
         touched, gap_l, strafed = False, None, 0.0
         while fg is None and walked < self.a.enter_max:
@@ -1076,6 +1109,7 @@ class LoopFollower(x8.Follower):
         uses only the front probe and walking (reliable in any gait): face the wall (turn left 90), walk up to it
         watching ahead, stop with L1 SEEK_FACE_GAP from it, turn back. L2 is then ~a.gap from the wall."""
         self.log(ev='seek_turn_start')
+        n_pend = len(self.pending)
         self.bot.turn(90)
         walked, fg = 0.0, None
         while fg is None and walked < SEEK_FACE_MAX:
@@ -1083,11 +1117,15 @@ class LoopFollower(x8.Follower):
             walked += w
             if w < 1.0 and fg is None:
                 break
+        if self.toe_contacts:
+            # Here the front leg looks across the current wall, not ahead to
+            # the following wall. The side probes establish the wall on return.
+            del self.pending[n_pend:]
         if fg is None:
             self.bot.turn(-90)
             self.log(ev='seek_turn', walked=round(walked), front=None)
             return False
-        face = SIDE_Y + self.a.gap - x8.L1_X       # L1 gap that leaves L2 at a.gap after turning back
+        face = self.side_toe_y + self.a.gap - x8.L1_X       # L1 gap that leaves L2 at a.gap after turning back
         if fg > face + 10:
             self.bot.walk(fg - face)
         self.bot.turn(-90)
@@ -1164,7 +1202,7 @@ class LoopFollower(x8.Follower):
                         return
                     continue
             if f['contact'] and not f.get('left'):
-                g = x8.front_gap(f['ext'])
+                g = self.front_distance(f)
                 self.log(ev='front', ext=f['ext'], gap=round(g, 1))
                 if not self.concave(g):
                     return

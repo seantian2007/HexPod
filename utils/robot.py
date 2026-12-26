@@ -25,6 +25,8 @@ from walk_test import get_ready, GAITS
 RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms without one)
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
+from utils.contact_geometry import TOE_L2, reported_point
+
 ODO_SCALE = 1.0  # Dec 15 no-prior (Sean): no calibration before a run; was 0.955
 ODO_SCALE_X3 = 0.955       # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
                            # 0.952, with the X8 probes in between 0.96 (was 0.85: X3, hot-glue toes)
@@ -180,6 +182,7 @@ class Robot:
         fv, fw = GAITS[gait]
         self.v_max = fv * 150              # mm/s at a full stick (command.cpp GAIT_CFG)
         self.w_max = min(fw * 150, 21.0)   # deg/s at a full stick
+        self.probe_model = 'legacy'
         self.drift_deg = DRIFT_DEG   # live slip compensation for walk() (deg, + = steer left)
         self.odo_mode = ODO_MODE     # 'slope' or 'fixed' (x3_odo / x8_follow --odo)
         self.last_scale = ODO_SCALE  # scale and floor slope the last walk() used (for the logs)
@@ -617,10 +620,17 @@ class Robot:
         r = dict(kv.split('=') for kv in line.split()[1:] if '=' in kv)
         contact = r['contact'] == '1'
         ext = float(r['ext'])
-        gap = (ext - PROBE_OFFSET) / PROBE_SLOPE if contact else None
-        x = float(r['x']) if r.get('x', 'nan') != 'nan' else None    # toe x (body frame) at contact
-        y = float(r['y']) if r.get('y', 'nan') != 'nan' else None    # toe y (body frame) at contact
-        return dict(contact=contact, ext=ext, gap=gap, x=x, y=y, base=float(r['base']), peak=float(r['peak']), by=r['by'])
+        point = reported_point(r)
+        if getattr(self, 'probe_model', 'legacy') == 'toe':
+            if contact and point is None:
+                raise RuntimeError(f'probe {side}: firmware did not report a finite commanded toe position')
+            gap = point[1] - TOE_L2[1] if contact and side in ('L', 'A', 'P') else None
+        else:
+            gap = (ext - PROBE_OFFSET) / PROBE_SLOPE if contact else None
+        x, y, z = (float(r[axis]) if r.get(axis, 'nan').lower() != 'nan' else None for axis in 'xyz')
+        return dict(side=side, contact=contact, ext=ext, gap=gap, x=x, y=y, z=z,
+                    contact_point=point if contact else None,
+                    base=float(r['base']), peak=float(r['peak']), by=r['by'])
 
     def sweep(self, reach, max_mm=SWEEP_MAX, lift_mm=50):
         """X8: find where the wall on the left ENDS. L2 goes out `reach` mm to the left (past the
@@ -632,7 +642,9 @@ class Robot:
         if r['contact'] and r['by'] == 'reach':
             return dict(state='wall', past=None, r=r)
         if r['contact']:
-            return dict(state='end', past=r['ext'] - SWEEP_X0 - SWEEP_BIAS, r=r)
+            past = (-r['contact_point'][0] if getattr(self, 'probe_model', 'legacy') == 'toe'
+                    else r['ext'] - SWEEP_X0 - SWEEP_BIAS)
+            return dict(state='end', past=past, r=r)
         return dict(state='none', past=None, r=r)
 
     def wall_angle(self, gap_guess=None):

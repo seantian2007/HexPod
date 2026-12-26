@@ -1,0 +1,64 @@
+{
+  "names": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G"
+  ],
+  "walls": [
+    63.0,
+    121.33444927,
+    63.63679828,
+    42.2886613,
+    74.86513593,
+    74.36320172,
+    40.16555073
+  ],
+  "turns": [
+    90,
+    90,
+    20,
+    43,
+    117,
+    -90,
+    90
+  ],
+  "headings_deg": [
+    90,
+    180,
+    270,
+    290,
+    333,
+    90,
+    0
+  ],
+  "measured": {
+    "walls_cm": [
+      63.0,
+      123.0,
+      65.0,
+      43.0,
+      74.0,
+      73.0,
+      38.5
+    ],
+    "interior_angles_deg": [
+      90,
+      90,
+      160,
+      137,
+      63,
+      270,
+      90
+    ],
+    "misclosure_cm": 4.889,
+    "misclosure_xy_cm": [
+      -3.002,
+      -3.859
+    ]
+  },
+  "note": "Draft from Sean’s hand-measured sketch. A is the start wall. Actual start pose has not been measured. The adjusted lengths use an equal-weight least-squares closure with wall A and all corner angles fixed. Turns are degrees, right positive, at the end of each wall."
+}

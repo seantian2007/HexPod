@@ -1,20 +1,9 @@
-"""Shared runner for exp3_baseline.py and exp4_formal.py (Dec 12): one lap around the course with the
-X9 front end, every raw measurement logged to the run folder; exp4 adds the corner calibration.
+"""Run and record one mapping lap for exp3_baseline.py or exp4_formal.py.
 
-Not run directly: use exp3_baseline.py (front end only) or exp4_formal.py (front end + corner cal).
-
-Front end = x9_loop.LoopFollower, unchanged: wall following with the gap + slip EKF, slope walk
-scale, concave / convex corners, loop closure, dead-reckoned map. Added here:
-  * RunLog: frames, every probe, every step row, corners, loop closure -> logs/<exp>_<stamp>/
-  * wall index: +1 at every corner turn (x9's mark()), stamped on every event, so the back end
-    knows which wall each contact belongs to (side L/A/P -> this wall, front F -> the next wall,
-    rear R -> the previous wall)
-  * --cal (exp4): at a concave corner, before the right turn the front leg calibrates the wall being
-    finished (utils/corner_cal.py, side F); after the turn and the settle on the new wall the rear
-    leg calibrates the new wall on the wall just left (side R). Results -> wall_scales.csv:
-    a wall's s = rear (start) and front (end) merged if it has both, else whichever it has.
-    The front end keeps walking with the slope scale either way, so exp3 and exp4 differ only by
-    the calibration moves; the calibrated s is used by the back end (utils/backend.py).
+The X9 follower uses side and front probes to stay beside the walls, negotiate
+corners and check loop closure. Each run records telemetry, probe results,
+motion calls and wall indices. The formal ripple run solves a factor graph
+offline from those logs. Legacy corner and edge calibration are opt-in.
 """
 import argparse
 import builtins
@@ -285,7 +274,7 @@ def parse(desc, cal):
     ap = argparse.ArgumentParser(description=desc)
     ap.add_argument('--step', type=float, default=x8.FRONT_SAFE)
     ap.add_argument('--side-every', type=int, default=2)
-    ap.add_argument('--gap', type=float, default=25)
+    ap.add_argument('--gap', type=float, help='target side gap in mm (formal toe model: 40; legacy: 25)')
     ap.add_argument('--trend', type=float, default=0.15)
     ap.add_argument('--gap-tol', type=float, default=10)
     ap.add_argument('--turn-room', type=float, default=x8.TOE_RADIUS + 30)
@@ -304,20 +293,26 @@ def parse(desc, cal):
                     help='GapEKF motion prediction (default: sim for formal ripple runs with fixed odometry)')
     ap.add_argument('--gate', type=float, default=x8.EKF_GATE)
     ap.add_argument('--odo', choices=['slope', 'fixed'], default='fixed')
-    ap.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height probes')
+    height = ap.add_mutually_exclusive_group()
+    height.add_argument('--no-height', dest='height', action='store_false', help='skip the wall-height diagnostic')
+    height.add_argument('--height', action='store_true', help='run the legacy wall-height diagnostic')
+    ap.set_defaults(height=None)
     ap.add_argument('--gait', choices=['tripod', 'ripple', 'wave'], default='ripple',
                     help='walking gait (default ripple: no per-call start/stop surge)')
     ap.add_argument('--front-probe', choices=['G', 'F'], default='G',
                     help='G = L-path front probe for shallow corners (Dec 13 firmware); F = straight (older firmware)')
     ap.add_argument('--no-end-ap', dest='end_ap', action='store_false',
                     help='skip the A/P on the old wall at each concave corner (before the calibration)')
-    ap.add_argument('--truth', default='dec12_course.json', help='course tape measurements for the map report ("" = none)')
+    ap.add_argument('--truth', default=None if cal else 'dec12_course.json',
+                    help='optional tape measurements for display and scoring')
     ap.add_argument('--no-view', action='store_true',
                     help='no live map window (the view is still recorded: python3 -m utils.live_view <run>)')
     if cal:
         # Dec 18 (Sean, after the advisor meeting): no corner calibration by default. It took ~30 % of a lap, its s
         # did not match the walls' (15 % low, +-15 %), the back-and-forth disturbs the odometry, and s_i leaves
         # the factor graph. --corner-cal brings the old front/rear calibration blocks back.
+        ap.add_argument('--legacy-probes', action='store_true',
+                        help='use the old fitted probe model for comparisons')
         ap.add_argument('--corner-cal', action='store_true',
                         help='calibrate at concave corners (front F / rear R blocks), off by default since Dec 18')
         ap.add_argument('--cal-n', type=int, default=CAL_N, help='round trips per corner calibration')
@@ -348,6 +343,13 @@ def parse(desc, cal):
         ap.error('--gap-model sim requires ripple gait and fixed odometry')
     if a.front_end == 'direct' and a.gap_model == 'sim':
         ap.error('--gap-model sim requires --front-end ekf')
+    formal = cal and not (a.legacy_probes or a.corner_cal or a.edge_cal or a.odo != 'fixed' or a.gait != 'ripple')
+    a.probe_model = 'toe' if formal else 'legacy'
+    if a.height is None:
+        a.height = not formal
+    if a.gap is None:
+        # Command-space clearance. Leave room for servo deflection and the sweep's 70 mm reach.
+        a.gap = 40.0 if formal else 25.0
     a.ctrl = a.front_end
     if not cal:
         a.cal_n, a.cal_step, a.no_backend = 0, 0.0, True
@@ -360,16 +362,18 @@ def parse(desc, cal):
 
 def run_lap(name, desc, cal):
     a = parse(desc, cal)
-    model = calib.apply_slope_model()
-    gains = calib.probe_gain()
+    toe_model = a.probe_model == 'toe'
+    model = dict(calib.NO_PRIOR_MODEL) if toe_model else calib.apply_slope_model()
+    gains = None if toe_model else calib.probe_gain()
     link = open_link(a)
     run = RunLog(name, link, a)
     bot = Robot(link, folder=run.dir, gait=a.gait)
     bot.odo_mode = a.odo
+    bot.probe_model = link.probe_model = a.probe_model
     bot.on_event = lambda name, **kw: run.ev(name, **kw)     # Dec 13: sender restarts, dead moves
     run.attach(bot)
     import utils.robot as robot_mod
-    run.add_config(slope_model=model, probe_gain=gains, frames=bot.log_path,
+    run.add_config(probe_model=a.probe_model, slope_model=model, probe_gain=gains, frames=bot.log_path,
                    robot=module_constants(robot_mod), x8=module_constants(x8), x9=module_constants(x9_loop))
     print(f'run folder -> {run.dir}')
     print(f'slope model: s = {model["A"]:.3f} + {model["B"]:.3f} * theta  ({model["source"]})')
@@ -422,10 +426,7 @@ def run_lap(name, desc, cal):
     if not a.no_backend:
         from utils import backend
         try:
-            try:
-                backend.report(run.dir, truth=a.truth or None)
-            except Exception as e:   # the run's logs are already saved; the report can be redone offline
-                print(f'back end report failed ({type(e).__name__}: {e}): run python3 -m utils.backend {run.dir}')
+            backend.report(run.dir, truth=a.truth or None)
         except Exception as e:
             print(f'back end failed ({e}); run it later: python3 -m utils.backend {run.dir}')
             traceback.print_exc()
