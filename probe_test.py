@@ -31,8 +31,8 @@ RATE = 20
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--reach', type=float, default=50, help='side S: mm L2 goes out to the left before sweeping back (0..70)')
-    ap.add_argument('--side', choices=['L', 'F', 'A', 'P', 'S'], default='L',
-                    help='L = leg L2 to the left, F = leg L1 forward, A / P = L2 left with the toe 60 mm forward / back')
+    ap.add_argument('--side', choices=['L', 'F', 'H', 'A', 'P', 'S'], default='L',
+                    help='L = leg L2 to the left, F / H = L1 / R1 forward, A / P = L2 left with the toe 60 mm forward / back')
     ap.add_argument('--thresh', type=float, default=150, help='mA above free air = contact; 0 = never')
     ap.add_argument('--max', type=float, default=95, help='mm the toe moves out at most (10..95)')
     ap.add_argument('--lift', type=float, default=50, help='mm the toe lifts first (10..50; side L up to 150; above 60 the body slides 30 mm right first)')

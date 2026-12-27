@@ -416,7 +416,10 @@ class Follower:
             f = self.front()
             if f['contact']:
                 return done, self.front_distance(f)
-            done += self.walk(min(FRONT_SAFE, dist - done))
+            step = self.walk(min(FRONT_SAFE, dist - done))
+            if step < 1.0:
+                break
+            done += step
         return done, None
 
     def ap_lost(self):
@@ -712,6 +715,9 @@ class Follower:
         self.log(ev='walk', walked=round(walked), phi=round(phi, 1), g=round(self.measured_gap, 1))
         return False
 
+    def hold_far_gap(self, observed):
+        return False
+
     def ekf_step(self):
         """--ctrl ekf, one step after the front probe: side probe (every --side-every steps, or every
         step while the gap estimate is off), filter update / wall-end test, then walk one step with
@@ -745,8 +751,11 @@ class Follower:
                 self.log(ev='ekf', gap=round(z, 1), r=round(r, 1), d=round(d, 2), g=round(e.g, 1),
                          n=round(e.n, 1), sig_n=round(e.sig_n, 1))
                 if not EKF_BAND[0] <= z <= EKF_BAND[1]:      # far off: one strafe, then measure again
-                    if self.keep_gap(z, tries=1) is None:
+                    observed = self.keep_gap(z, tries=1)
+                    if observed is None:
                         return True                # strafed in and the wall was gone
+                    if self.hold_far_gap(observed):
+                        return False
                     e = self.ekf
         phi = e.command(target, self.a.step)
         self.bot.drift_deg = phi

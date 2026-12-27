@@ -41,6 +41,9 @@ def main():
     ap.add_argument('--speed', type=float, default=20.0, help='max simulated seconds per real second')
     ap.add_argument('--bias', default=None, help='MuJoCo: json with the fitted bias model (sim/fit_cma.py)')
     ap.add_argument('--gait', default='ripple')
+    ap.add_argument('--output', default='logs', help='directory for experiment logs')
+    ap.add_argument('--friction', type=float, help='MuJoCo foot-floor sliding friction')
+    ap.add_argument('--strategy', choices=['early', 'late'], help='inject a false G corner on the B-start home course')
     ap.add_argument('--rot', type=float, default=0.0,
                     help='rotate the course by this many deg (the carpet friction axes stay on world x / y)')
     a, rest = ap.parse_known_args()
@@ -48,11 +51,14 @@ def main():
 
     os.chdir(ROOT)
     sys.path.insert(0, ROOT)
-    sys.argv = [a.which + '.py'] + rest + ['--truth', a.course, '--no-view']
+    sys.argv = [a.which + '.py'] + rest + ['--no-view']
     import exp_follow, x8_follow, x9_loop          # noqa: F401  (imported before the clock swap)
     import utils.robot as ur
     from utils.robot import Robot as _R
     from .harness import make_link
+    if a.strategy:
+        from .corner_faults import install
+        install(a.strategy)
 
     walls, heights, tr = course_walls(a.course)
     cr, sr = math.cos(math.radians(a.rot)), math.sin(math.radians(a.rot))
@@ -63,6 +69,11 @@ def main():
         kw['randomize'] = not a.nominal
         if a.bias:
             kw['bias'] = json.load(open(a.bias))['params']
+        if a.friction is not None:
+            if a.bias:
+                kw['bias'].update(mu_x=a.friction, mu_y=a.friction)
+            else:
+                kw['friction'] = a.friction
     else:
         kw['slip'] = lambda h: 10.0
     link, clock = make_link(a.kind, walls=walls, heights=heights, seed=a.seed, max_speed=a.speed, **kw)
@@ -86,7 +97,7 @@ def main():
     made = {}
     _init = runlog.RunLog.__init__
     def init(self, *x, **k):
-        _init(self, *x, **k)
+        _init(self, *x, folder=a.output, **k)
         made['dir'] = self.dir
     runlog.RunLog.__init__ = init
 
@@ -103,7 +114,9 @@ def main():
         print('lap ended with', err, flush=True)
     info = dict(kind=a.kind, seed=a.seed, course=a.course, nominal=a.nominal, error=err,
                 sim_seconds=clock.t, real_seconds=_wall.time() - t0,
-                truth_end=[link.X, link.Y, link.yaw], min_toe=list(getattr(link, 'min_toe', (None, None))),
+                floor_friction=a.friction, physical_probes=os.environ.get('SIM_PHYS_PROBE')=='1',
+                probe_force_n=float(os.environ.get('SIM_PROBE_FN', '3.0')),
+                force_readout=os.environ.get('SIM_FORCE_READOUT')=='1', fixture=a.strategy or None, truth_end=[link.X, link.Y, link.yaw], min_toe=list(getattr(link, 'min_toe', (None, None))),
                 params={k: (v.tolist() if hasattr(v, 'tolist') else v) for k, v in params.items()})
     if made.get('dir'):
         json.dump(info, open(os.path.join(made['dir'], 'sim.json'), 'w'), indent=1)

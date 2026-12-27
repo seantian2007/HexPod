@@ -64,6 +64,12 @@ class ExpFollower(x9_loop.LoopFollower):
         self.rlog.ctx['wall'] = self.widx
         self.rlog.ev('turn_start', yaw=round(self.bot.yaw(), 2))
 
+    def cancel_turn(self):
+        self.rlog.ev('turn_abort')
+        super().cancel_turn()
+        self.widx -= 1
+        self.rlog.ctx['wall'] = self.widx
+
     def _cal_walk(self, d):
         real = self.walk(d)
         if real is not None:
@@ -105,12 +111,15 @@ class ExpFollower(x9_loop.LoopFollower):
                  corr=round(corr, 1), clipped=int(corr != want))
 
     def concave(self, fgap):
+        first = -x9_loop.TURN_STEP
         if getattr(self.a, 'end_ap', True):
             # Dec 13 sim: lateral slip (10-15 % per walk) leaves a wall's ANGLE to its A/P readings; the settle
             # A/P at the wall's start was the only one. One more A/P at its end pins the angle (two probes).
             w = self.bot.wall_angle(self.last_gap)
             self.log(ev='end_ap', deg=round(w['deg'], 1) if w else None,
                      gap_a=round(w['gap_a'], 1) if w else None, gap_p=round(w['gap_p'], 1) if w else None)
+            if self.toe_contacts and w and -x9_loop.TURN_STEP < w['deg'] < -x9_loop.SHALLOW_MIN:
+                first = w['deg']
         if self.cal is not None:
             print(f'  corner calibration, front leg: wall {self.widx}')
             res = self.cal.run('F')
@@ -118,12 +127,13 @@ class ExpFollower(x9_loop.LoopFollower):
             self.scales.setdefault(self.widx, {})['end'] = res
             if res['last_gap'] is not None:
                 fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
-        return super().concave(fgap)
+        return super().concave(fgap, first=first)
 
     def settle(self, kind, yaw_old, w=None):
         shallow, self._shallow = self._shallow, False
+        count = len(self.corners)
         ok = super().settle(kind, yaw_old, w)
-        if self.corners:
+        if len(self.corners) > count:
             self.rlog.ev('corner', **self.corners[-1])
             if self._pending_f is not None:            # front block on an oblique wall: -l * cot|c|
                 lat, h, fres = self._pending_f
@@ -284,9 +294,12 @@ def parse(desc, cal):
     ap.add_argument('--seek', type=float, default=40)
     ap.add_argument('--seek-max', type=float, default=250)
     ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
-    ap.add_argument('--max-steps', type=int, default=400)
+    ap.add_argument('--max-steps', type=int, default=400,
+                    help='optional control-pass limit (0 disables); a successful run ends at loop closure')
     ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
                     help='direct side-gap feedback or online GapEKF')
+    ap.add_argument('--right-probe', action='store_true',
+                    help='enable the R1 forward probe (requires H-capable firmware on hardware)')
     ap.add_argument('--fixed-side-rate', action='store_true',
                     help='use the same scheduled side-probe interval for front-end comparisons')
     ap.add_argument('--gap-model', choices=['kinematic', 'sim'], default=None,
@@ -366,6 +379,10 @@ def run_lap(name, desc, cal):
     model = dict(calib.NO_PRIOR_MODEL) if toe_model else calib.apply_slope_model()
     gains = None if toe_model else calib.probe_gain()
     link = open_link(a)
+    if a.right_probe and hasattr(link, 'sim') and (
+            os.environ.get('SIM_PHYS_PROBE') != '1' or os.environ.get('SIM_FORCE_READOUT') != '1'):
+        link.close()
+        raise ValueError('--right-probe in MuJoCo requires physical probes and force readout')
     run = RunLog(name, link, a)
     bot = Robot(link, folder=run.dir, gait=a.gait)
     bot.odo_mode = a.odo

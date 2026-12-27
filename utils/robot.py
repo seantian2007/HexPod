@@ -262,15 +262,19 @@ class Robot:
         self._event('motion_start', **motion)
         return motion
 
+    @staticmethod
+    def _command_delta(first, last):
+        heading = first.get('odo_yaw')
+        if heading is None or not math.isfinite(heading):
+            return None
+        dx, dy = last['odo_x'] - first['odo_x'], last['odo_y'] - first['odo_y']
+        c, s = math.cos(math.radians(heading)), math.sin(math.radians(heading))
+        return c * dx + s * dy, -s * dx + c * dy
+
     def _motion_end(self, motion, first, last):
         if motion is None:
             return
-        heading = first.get('odo_yaw')
-        odo = None
-        if heading is not None and math.isfinite(heading):
-            dx, dy = last['odo_x'] - first['odo_x'], last['odo_y'] - first['odo_y']
-            c, s = math.cos(math.radians(heading)), math.sin(math.radians(heading))
-            odo = [c * dx + s * dy, -s * dx + c * dy]
+        odo = self._command_delta(first, last)
         self._event('motion_end', **motion, end_frame=last.get('frame'), end_ms=last.get('t_ms'),
                     odo_mm=odo, start_yaw_deg=first.get('imu_yaw'), end_yaw_deg=last.get('imu_yaw'))
 
@@ -503,7 +507,6 @@ class Robot:
         f = self._frame()
         first = f
         x0, y0 = f['odo_x'], f['odo_y']
-        odometry_yaw = f.get('odo_yaw')
         need = abs(dist) / scale                    # commanded mm
         motion = self._motion_start('walk' if dist >= 0 else 'back', dist, first, self.drift_deg)
         self._drain()
@@ -530,11 +533,8 @@ class Robot:
         self._wait_stopped(moved=watch.get('seen', True) or math.hypot(f['odo_x'] - x0, f['odo_y'] - y0) > 1.0)
         f = self._frame()
         dx, dy = f['odo_x'] - x0, f['odo_y'] - y0
-        self.last_walk_odo = None
-        if odometry_yaw is not None and math.isfinite(odometry_yaw):
-            yaw = math.radians(odometry_yaw)
-            c, s = math.cos(yaw), math.sin(yaw)
-            self.last_walk_odo = (c * dx + s * dy, -s * dx + c * dy)
+        self.last_walk_odo = self._command_delta(first, f)
+        self.last_translation_yaw = first.get('imu_yaw')
         got = math.hypot(dx, dy)
         self._moved(got, need, 'walk')
         self._motion_end(motion, first, f)
@@ -573,6 +573,8 @@ class Robot:
         f = self._frame()
         got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
         self._moved(got, need, 'strafe')
+        self.last_strafe_odo = self._command_delta(first, f)
+        self.last_translation_yaw = first.get('imu_yaw')
         self._motion_end(motion, first, f)
         return math.copysign(got * scale, dist)
 
@@ -678,12 +680,14 @@ class Robot:
         tries = [w]
         w2 = measure()
         if w2 is None:
-            return None
+            return dict(w, provisional=True) if getattr(self, 'probe_model', 'legacy') == 'toe' else None
         tries.append(w2)
         if abs(w2['deg'] - w['deg']) > AP_AGREE_DEG:
             w3 = measure()
             if w3 is None:
-                return None
+                if getattr(self, 'probe_model', 'legacy') != 'toe':
+                    return None
+                return dict(min(tries, key=lambda x: abs(x['deg'])), provisional=True)
             tries.append(w3)
         tries.sort(key=lambda x: x['deg'])
         m = tries[len(tries) // 2] if len(tries) == 3 else dict(

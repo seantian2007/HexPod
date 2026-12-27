@@ -29,21 +29,21 @@ class ProbeMotion:
     """The probing toe's path, frame by frame, like hexapod.ino's probe state machine: lift (with the
     A/P/G/S pre-shift), go out until the leg's joint torque rises PROBE_TAU above its free-air level for
     2 frames (or max_mm), come back, lower. Feet in the standing body frame (mm), legs R1 R2 R3 L1 L2 L3."""
-    DEFAULT = {4: (0.0, 260.38, -89.5), 3: (225.48, 130.19, -89.5), 5: (-225.48, 130.19, -89.5),
+    DEFAULT = {0: (225.48, -130.19, -89.5), 4: (0.0, 260.38, -89.5), 3: (225.48, 130.19, -89.5), 5: (-225.48, 130.19, -89.5),
                2: (-225.48, -130.19, -89.5)}
 
     def __init__(self, side, max_mm, lift_mm, reach=None):
-        leg = {'L': 4, 'A': 4, 'P': 4, 'S': 4, 'F': 3, 'G': 3, 'R': 5, 'B': 2}[side]
+        leg = {'L': 4, 'A': 4, 'P': 4, 'S': 4, 'F': 3, 'G': 3, 'H': 0, 'R': 5, 'B': 2}[side]
         x0, y0, z0 = self.DEFAULT[leg]
         self.leg, self.p0 = leg, np.array([x0, y0, z0])
         pre = {'A': (60, 0), 'P': (-60, 0), 'S': (20, 0)}.get(side, (0, 0))
         top = self.p0 + np.array([pre[0], pre[1], min(lift_mm, 60.0)])
         if side in ('L', 'A', 'P'):
             out = [(np.array([0, 1.0, 0]), max_mm)]
-        elif side == 'F':
+        elif side in ('F', 'H'):
             out = [(np.array([1.0, 0, 0]), max_mm)]
         elif side == 'G':
-            f = reach or 75.0
+            f = min(max_mm, reach or 75.0)
             out = [(np.array([1.0, 0, 0]), f), (np.array([0, 1.0, 0]), max(0.0, max_mm - f))]
         elif side == 'S':
             r = reach or 40.0
@@ -80,6 +80,9 @@ class ProbeMotion:
                     self.hits = self.hits + 1 if self._wall_force(sim) > PROBE_FN else 0
                     if self.hits >= 2:
                         self.contact = True
+                        self.contact_target = self.pos.copy()
+                        self.contact_segment = self.state
+                        self.contact_extent = float(np.linalg.norm(self.pos - a))
                         self.back = [self.pos.copy()]
                         self.state = len(self.path)
                         return self.pos
@@ -252,13 +255,26 @@ class MjLink(kin_link.SimLink):
         if self.sim.stopped is False:
             pass
         self.probe_phase = 2
-        self.pm = ProbeMotion(side, max_mm, lift_mm, reach)
+        motion = ProbeMotion(side, max_mm, lift_mm, reach)
+        self.pm = motion
         import time as _t
         while getattr(self, 'pm', None) is not None:
             _t.sleep(0.002)
         self.probe_phase = 0
-        for t in got:
-            orig(t)
+        if os.environ.get('SIM_FORCE_READOUT') == '1':
+            point = motion.contact_target if motion.contact else (math.nan,) * 3
+            extension = motion.contact_extent if motion.contact else max_mm
+            reason = 'current'
+            if motion.contact and side == 'G' and motion.contact_segment == 2:
+                extension += min(max_mm, reach or 75.0)
+            if motion.contact and side == 'S' and motion.contact_segment == 1:
+                extension, reason = 0.0, 'reach'
+            x, y, z = point
+            orig(f'probe side={side} contact={int(motion.contact)} ext={extension:.1f} '
+                 f'x={x:.1f} y={y:.1f} z={z:.1f} base=600 peak=800 by={reason}')
+        else:
+            for t in got:
+                orig(t)
 
     def send(self, line):
         f = line.split(',')

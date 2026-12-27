@@ -16,6 +16,22 @@
 - `test/` – Mac-only tests against the Python code.
 - `../esp_teleop.py` – gamepad on the computer, sends sticks/buttons to the ESP32.
 
+## Morning field test v1 (2026-12-28)
+
+Use tag `field-test-v1-20261228` for the matched ESP32 sketch and Windows host.
+Upload `hexapod/hexapod.ino` over USB with the board settings already used for this robot.
+From the Windows checkout, run the right-front probe check first, once in free air and once
+with a reachable wall in front of R1. The prompt records a reference gap for that diagnostic only.
+
+```powershell
+.\.venv\Scripts\python.exe probe_test.py --side H --n 2 --record
+.\.venv\Scripts\python.exe exp4_formal.py --no-view --right-probe
+```
+
+Confirm R1 extends forward, retracts and reports `side=H` with a miss in free air and a hit at the wall.
+The formal run estimates motion and walls from onboard observations. H is opt-in so older firmware can
+still run the left-only controller. The simulated force threshold is not a motor current setting.
+
 ## WiFi (stage 8, branch dev-code_wifi)
 
 The ESP32 is a WiFi access point. After uploading, the serial monitor (115200) prints the

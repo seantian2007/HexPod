@@ -293,14 +293,20 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             return w - (m - 1)
         return w
 
-    # wall index as a function of frame (turn_start events)
-    ts = sorted(e['frame'] for e in evs if e.get('ev') == 'turn_start' and e.get('frame') is not None)
+    # Keep the motion through a rejected trial, but omit its tentative wall contacts.
+    ts, aborted = [], []
+    for e in evs:
+        if e.get('ev') == 'turn_start' and e['frame'] is not None:
+            ts.append(e['frame'])
+        elif e.get('ev') == 'turn_abort' and ts and e['frame'] is not None:
+            aborted.append((ts.pop(), e['frame']))
 
     def wall_at(frame):
         return int(np.searchsorted(np.array(ts), frame, side='right')) if ts else 0
 
     # ---- contacts (not from calibration blocks)
-    probes = [e for e in evs if e.get('ev') == 'probe' and e.get('frame') is not None]
+    probes = [e for e in evs if e.get('ev') == 'probe' and e.get('frame') is not None
+              and not any(start <= e['frame'] <= end for start, end in aborted)]
     sweep_past = {}                      # SWEEP: S probe frame -> the toe's x behind the body centre (mm)
     _last_s = None
     for e in evs:
@@ -386,7 +392,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                                      sig=SIG_FRONT, side='CR', cw=e['wall']))
     if flag('TURN_FILTER'):
         win = []
-        tsf = [e for e in evs if e.get('ev') in ('turn_start', 'corner')]
+        tsf = [e for e in evs if e.get('ev') == 'corner' or
+               (e.get('ev') == 'turn_start' and e.get('frame') in ts)]
         st = None
         for e in tsf:
             if e['ev'] == 'turn_start': st = e['frame']
