@@ -1421,6 +1421,40 @@ class LoopFollower(x8.Follower):
         w = self.stepped_turn(yaw_old, first=0.0, max_turn=TURN_MAX if fg is not None else SHALLOW_TURN_MAX)
         return self.settle('concave', yaw_old, w)
 
+    def find_face_beyond_end(self):
+        """Test whether the near end of the outgoing wall is still ahead.
+
+        The side toe starts at a nonzero radius. If the body has not yet
+        cleared the previous segment, an empty outward stroke is ambiguous.
+        Leave room for that stroke, then advance one probe baseline at a time.
+        """
+        before = len(self.pending)
+        a = self.bot.probe('A')
+        p = self.bot.probe('P')
+        if p['contact']:
+            return None
+        outward = 0.0 if a['contact'] else self.strafe(-PROBE_DX)
+        distance = 0.0
+        self._face_search = True
+        try:
+            for _ in range(5):
+                side = self.bot.probe('L')
+                if side['contact']:
+                    self.log(ev='enter_face', along=round(distance), across=round(outward), gap=round(side['gap'],1))
+                    return side['gap']
+                moved, blocked = self.walk_watching(PROBE_DX)
+                distance += moved
+                if blocked is not None or moved < 1.0:
+                    break
+        finally:
+            self._face_search = False
+            del self.pending[before:]
+        if distance > 1.0:
+            self.walk(-distance)
+        if abs(outward) > 1.0:
+            self.strafe(-outward)
+        return None
+
     def convex(self, extra=0.0):
         yaw_old = self.wall_yaw
         past = self.find_end()
@@ -1505,6 +1539,10 @@ class LoopFollower(x8.Follower):
                 # of reach to the left. Walking on (to enter_max) left the robot near the wall's far end.
                 # Find it now with the front probe (seek_by_turn), then settle as usual.
                 if self.toe_contacts:
+                    gap_l = self.find_face_beyond_end()
+                    if gap_l is not None:
+                        touched = True
+                        break
                     candidate = self.scan_convex_line(yaw_old, 0.0)
                     if candidate is not None:
                         del self.pending[n_pend:]

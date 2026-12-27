@@ -50,3 +50,42 @@ class OvernightFieldTest(unittest.TestCase):
         o.corners.append(dict(o.corners[0]))
         o._wid += 1
         self.assertTrue(o.loop_closed())
+
+    def test_empty_side_stroke_checks_forward_before_turning(self):
+        o = LoopFollower.__new__(LoopFollower)
+        o.pending = ['confirmed touch']
+        o.log = lambda **data: None
+        calls = []
+        readings = iter([False, False, False, True])
+        def probe(side):
+            calls.append(side)
+            return {'contact': next(readings), 'gap': 16}
+        o.bot = SimpleNamespace(probe=probe)
+        o.strafe = lambda d: d
+        def advance(d):
+            self.assertTrue(o._face_search)
+            o.pending.append('trial')
+            return d, None
+        o.walk_watching = advance
+        self.assertEqual(o.find_face_beyond_end(), 16)
+        self.assertEqual(calls, ['A','P','L','L'])
+        self.assertEqual(o.pending, ['confirmed touch'])
+        self.assertFalse(o._face_search)
+
+    def test_blocked_exterior_trial_undoes_only_its_own_motion(self):
+        o = LoopFollower.__new__(LoopFollower)
+        o.pending = []
+        o.log = lambda **data: None
+        o.bot = SimpleNamespace(probe=lambda side: {'contact': False, 'gap': None})
+        motions = []
+        def strafe(d):
+            motions.append(('strafe', d))
+            return d
+        o.strafe = strafe
+        o.walk = lambda d: motions.append(('walk', d))
+        segments = iter([(40, None),(0,25)])
+        o.walk_watching = lambda d: next(segments)
+        self.assertIsNone(o.find_face_beyond_end())
+        self.assertFalse(o._face_search)
+        self.assertEqual(motions[1], ('walk', -40))
+        self.assertEqual(motions[0][1], -motions[2][1])
