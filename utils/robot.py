@@ -400,6 +400,7 @@ class Robot:
                 rate, reason = slope * 60, 'stationary fit'
             else:
                 reason = 'inconsistent stationary heading'
+        self.start_stationary_rate = rate if reason == 'stationary fit' else None
         self.yaw_drift_dpm = rate
         self.yaw_offset_deg = 0.0
         self.yaw_reference_frame = first

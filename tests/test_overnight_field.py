@@ -67,7 +67,7 @@ class OvernightFieldTest(unittest.TestCase):
             o.pending.append('trial')
             return d, None
         o.walk_watching = advance
-        self.assertEqual(o.find_face_beyond_end(), 16)
+        self.assertEqual(o.find_face_beyond_end(0), (16, None))
         self.assertEqual(calls, ['A','P','L','L'])
         self.assertEqual(o.pending, ['confirmed touch'])
         self.assertFalse(o._face_search)
@@ -85,7 +85,7 @@ class OvernightFieldTest(unittest.TestCase):
         o.walk = lambda d: motions.append(('walk', d))
         segments = iter([(40, None),(0,25)])
         o.walk_watching = lambda d: next(segments)
-        self.assertIsNone(o.find_face_beyond_end())
+        self.assertEqual(o.find_face_beyond_end(0), (None, None))
         self.assertFalse(o._face_search)
         self.assertEqual(motions[1], ('walk', -40))
         self.assertEqual(motions[0][1], -motions[2][1])
@@ -168,3 +168,64 @@ class OvernightFieldTest(unittest.TestCase):
         self.assertEqual(provisional_side_frames(events,6.),{1,2,3})
         events[-1]=dict(ev='turn_abort')
         self.assertEqual(provisional_side_frames(events,6.),{1,2,3,10,11,12})
+
+    def test_tentative_advance_preserves_confirmed_front_wall(self):
+        follower = LoopFollower.__new__(LoopFollower)
+        follower.pending = []
+        follower.bot = SimpleNamespace(probe=lambda side: {'contact': False, 'gap': None})
+        follower.strafe = lambda distance: distance
+        follower.log = lambda **data: None
+        def advance(distance):
+            follower.pending.append('front observation')
+            return 12, 30
+        follower.walk_watching = advance
+        line = {'gap': 35.0, 'deg': 1.0}
+        follower.confirm_enter_front_line = lambda incoming, hint: line if hint == 'front observation' else None
+        self.assertEqual(follower.find_face_beyond_end(0), (None, line))
+        self.assertEqual(follower.pending, ['front observation'])
+        self.assertFalse(follower._face_search)
+
+    def test_winding_ignores_drift_during_a_long_straight_traverse(self):
+        from utils.wall_winding import WallWinding
+        tracker = WallWinding(60)
+        def line(wall, minute, yaw, inline, move=0):
+            for i, side in enumerate(('A', 'P', 'L')):
+                frame = dict(frame=3000 * (minute + i / 60), imu_yaw=yaw,
+                             odo_x=move * i, odo_y=0, odo_yaw=0)
+                tracker.observe(wall, side, dict(contact=True, gap=30), frame, inline)
+        line(1, 1, 0.5, False)
+        tracker.commit(1, 1)
+        line(1, 21, 10.5, True)
+        line(2, 23, -78.5, False)
+        tracker.commit(2, 23)
+        self.assertAlmostEqual(tracker.winding(2, .5), -90)
+        line(3, 25, -167.5, False, move=2)
+        tracker.commit(3, 25)
+        self.assertIsNone(tracker.winding(3, .5))
+        line(3, 25, -167.5, False)
+        self.assertAlmostEqual(tracker.winding(3,.5), -180)
+        tracker.discard(2)
+        self.assertIsNone(tracker.winding(3, .5))
+        self.assertIsNone(tracker.winding(1, None))
+
+    def test_short_face_requires_two_separate_stationary_measurements(self):
+        follower = LoopFollower.__new__(LoopFollower)
+        follower.walls = [{'pts': ['existing']}]
+        follower._apy = []
+        follower.log = lambda **data: None
+        follower._trial_line = lambda w, hints: (12, 0)
+        follower.walk_watching = lambda d: (d, None)
+        observations = iter([{'deg': 0, 'gap': 30}, None])
+        def observe():
+            follower.cur['pts'].append('trial')
+            follower._apy.append('trial')
+            return next(observations)
+        follower.sample_side_line = observe
+        walked, blocked, accepted = follower.early_shallow_line(12, ['front1','front2'])
+        self.assertGreater(walked, 60)
+        self.assertIsNone(blocked)
+        self.assertIsNone(accepted)
+        self.assertEqual(follower.cur['pts'], ['existing'])
+        self.assertEqual(follower._apy, [])
+        follower.sample_side_line = lambda: {'deg': 0, 'gap': 30}
+        self.assertEqual(follower.early_shallow_line(12, [1,2])[2]['gap'], 30)
