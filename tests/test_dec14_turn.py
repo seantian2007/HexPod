@@ -80,6 +80,70 @@ def run(corner, notch):
     return f, r
 
 
+class ToeCorner(Bot):
+    def __init__(self, half_turn_hits, first_wall_seen_at, late_hits):
+        super().__init__(-90.0, 0.0)
+        self.half_turn_hits = half_turn_hits
+        self.first_wall_seen_at = first_wall_seen_at
+        self.late_hits = late_hits
+        self.strafed = 0.0
+        self.moves = []
+
+    def wall_angle(self, _):
+        if -76.0 < self.y <= -48.0:
+            self.last_ap = self.half_turn_hits
+            return None
+        if self.y > -76.0:
+            self.last_ap = (False, False)
+            return None
+        if self.strafed < self.first_wall_seen_at:
+            self.last_ap = self.late_hits
+            return None
+        return super().wall_angle(_)
+
+
+def toe_corner(half_turn_hits, first_wall_seen_at, late_hits=(False, False)):
+    f = Fake(-90.0, 0.0)
+    f.toe_contacts = True
+    f.bot = ToeCorner(half_turn_hits, first_wall_seen_at, late_hits)
+
+    def strafe(distance):
+        f.bot.moves.append((f.bot.y, distance))
+        return Fake.strafe(f, distance)
+    f.strafe = strafe
+    return f, X.LoopFollower.stepped_turn(f, 0.0, -28.0)
+
+
+def test_toe_corner_keeps_turning_before_seeking():
+    for hits in ((False, True), (True, False), (False, False)):
+        f, w = toe_corner(hits, first_wall_seen_at=0.0)
+        assert w is not None and abs(f.bot.y + w['deg'] + 90.0) < 1.5, f.ev
+        assert f.bot.moves == [], f.ev
+
+
+def test_toe_corner_bounds_late_seek():
+    f, w = toe_corner((False, True), first_wall_seen_at=30.0)
+    assert w is not None and abs(f.bot.y + w['deg'] + 90.0) < 1.5, f.ev
+    assert len(f.bot.moves) == 1 and f.bot.moves[0][0] <= -80.0, f.ev
+    assert f.bot.moves[0][1] == 30.0, f.ev
+
+    f, w = toe_corner((False, True), first_wall_seen_at=1000.0)
+    assert w is None and len(f.bot.moves) == 1, f.ev
+
+    f, w = toe_corner((False, True), first_wall_seen_at=1000.0, late_hits=(False, True))
+    assert w is None and not f.bot.moves, f.ev
+
+
+def test_concave_fallback_can_stop_without_blind_seek():
+    f = Fake(-90.0, 0.0)
+    f.bot.last_ap = (False, False)
+    f.bot.last_ap_gaps = (None, None)
+    f.bot.wall_angle = lambda _: None
+    f.bot.probe = lambda _: dict(contact=False)
+    assert X.LoopFollower.wall_angle_any(f, allow_blind_seek=False) is None
+    assert not getattr(f.bot, 'strafed', 0.0)
+
+
 def main():
     f, r = run(-91.3, 23.0)
     assert r is not None and abs(f.bot.y + r['deg'] - (-91.3)) < 1.5, (r, f.ev)
@@ -104,6 +168,10 @@ def main():
     assert r is not None and abs(got - (-90.0)) < 2.0, (got, f.ev)
     assert any(e['ev'] == 'turn_seek' for e in f.ev), f.ev
     print('lap 10: wall out of A/P reach after the turn, strafed in, corner', round(got, 1))
+    test_toe_corner_keeps_turning_before_seeking()
+    test_toe_corner_bounds_late_seek()
+    test_concave_fallback_can_stop_without_blind_seek()
+    print('Toe corner: no early strafe; bounded late recovery')
     print('OK')
 
 

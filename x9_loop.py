@@ -104,6 +104,8 @@ CONVEX_AP_TRIES = 5     # Dec 15 lap 10: convex settle rounds (strafe / one step
 CLEAR_FRONT_MIN = 25.0  # mm: a wall ahead after a confirmed wall end: back off to this front gap before the convex turn
 TURN_SEEK_FROM = 50.0   # deg turned: from here an A/P double miss -> strafe toward the new wall (not more turn)
 TURN_SEEK_MAX = 120.0   # mm
+TOE_TURN_SEEK_FROM = 80.0  # deg of right turn before a double miss can justify a sideways search
+TOE_TURN_SEEK_STEP = 30.0  # mm, one bounded search after the coarse turn
 CONVEX_SETTLE_DEV = 5.0 # deg: convex settle: A/P may move the wall direction this far from the gyro's 90 (else gap only)
 CONVEX_WALK_MAX = 100.0 # mm: at most this much walking in the convex settle (P not yet beside a short new wall)
 CONVEX_TOUCH = 8.0      # mm: an A/P/L gap at or below this after a convex turn = toe against the wall -> back off
@@ -347,9 +349,10 @@ class LoopFollower(x8.Follower):
             self._heading_check = True
         return False
 
-    def wall_angle_any(self):
+    def wall_angle_any(self, allow_blind_seek=True):
         """Angle to the new wall after a coarse turn, for any corner angle. Returns dict(deg, gap)
-        (deg > 0 = nose away from the wall) or None. Turns AP_STEP and retries on a double miss."""
+        (deg > 0 = nose away from the wall) or None. A lateral search after a double miss
+        is optional when the caller has already exhausted its turn search."""
         self.settled_lp = False
         for k in range(AP_TRIES):
             w = self.bot.wall_angle(None)
@@ -382,8 +385,10 @@ class LoopFollower(x8.Follower):
                 self.bot.turn(-AP_STEP)          # rear far: nose toward the wall -> turn right
             elif p_hit and not a_hit:
                 self.bot.turn(AP_STEP)           # front far: nose away -> turn left
-            else:
+            elif allow_blind_seek:
                 self.strafe(self.a.seek)         # nothing anywhere: closer to the wall
+            else:
+                return None
         return None
 
     def checked_settle(self, kind, yaw_old):
@@ -391,8 +396,9 @@ class LoopFollower(x8.Follower):
         a convex turn, over AP_TRUST after a concave one, or a corner outside CORNER_RANGE is not used as
         it is. Concave: turn by it and confirm with a second A/P. Convex / implausible corner: walk
         AP_VERIFY_WALK along the wall (P onto it) and measure again. Two rounds, then the last reading."""
+        allow_blind_seek = kind != 'concave' or not self.toe_contacts
         n0 = len(self.cur['pts'])
-        w = self.wall_angle_any()
+        w = self.wall_angle_any(allow_blind_seek=allow_blind_seek)
         for k in range(2):
             if w is None or self.settled_lp:
                 return w
@@ -405,7 +411,7 @@ class LoopFollower(x8.Follower):
             del self.cur['pts'][n0:]             # its points are not on the new wall (or not trusted)
             if kind == 'concave' and not bad_corner:
                 turned = self.bot.turn(w['deg'])
-                w2 = self.wall_angle_any()
+                w2 = self.wall_angle_any(allow_blind_seek=allow_blind_seek)
                 if w2 is not None and (self.settled_lp or abs(w2['deg']) <= AP_CONFIRM):
                     self.log(ev='ap_confirmed', first=round(w['deg'], 1), then=round(w2['deg'], 1))
                     return w2                    # already turned: settle turns by the remainder
@@ -414,7 +420,7 @@ class LoopFollower(x8.Follower):
             walked, fg = self.walk_watching(AP_VERIFY_WALK)
             self.log(ev='ap_verify_walk', walked=round(walked), front=round(fg, 1) if fg is not None else None)
             n0 = len(self.cur['pts'])
-            w = self.wall_angle_any()
+            w = self.wall_angle_any(allow_blind_seek=allow_blind_seek)
         if w is not None:
             self.log(ev='ap_doubt_kept', angle=round(w['deg'], 1))
         return w
@@ -774,7 +780,8 @@ class LoopFollower(x8.Follower):
         blind = False                            # the next step is a blind one (after a miss / old-wall reading)
         backed = 0.0                             # mm strafed away from the new wall (turn_backoff)
         confirm_tried = False                    # Dec 15: one step-and-measure-again per turn
-        seeked = 0.0                             # Dec 18: mm strafed toward the new wall after A/P misses
+        seeked = 0.0                             # mm strafed toward the new wall after A/P misses
+        toe_contacts = getattr(self, 'toe_contacts', False)
         for i in range(TURN_ITERS + 3):
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
@@ -787,7 +794,11 @@ class LoopFollower(x8.Follower):
             w = self.bot.wall_angle(None)
             if w is None:
                 del self.cur['pts'][n0:]
-                self.log(ev='turn_step', turned=round(turned, 1), angle=None)
+                if toe_contacts:
+                    a_hit, p_hit = self.bot.last_ap
+                    self.log(ev='turn_step', turned=round(turned, 1), angle=None, a=int(a_hit), p=int(p_hit))
+                else:
+                    self.log(ev='turn_step', turned=round(turned, 1), angle=None)
                 if (best is not None and best[0] <= TURN_OK and not returned
                         and abs(x9_close.wrap(best[1] + best[2]['deg'])) >= TURN_LINE_CORNER):
                     # had a parallel A/P (vetoed by L) and then overturned past the new wall: go back to it
@@ -796,11 +807,17 @@ class LoopFollower(x8.Follower):
                     returned = True
                     step = back
                     continue
-                if abs(turned) >= TURN_SEEK_FROM and seeked < TURN_SEEK_MAX:
-                    # Dec 15 lap 10 (ripple) C->D: past 60 deg both A and P missed (the in-place turn shifts the
-                    # body away from the new wall, out of reach); more turning then gave up. Strafe toward the
-                    # new wall and measure again, no turn.
-                    seeked += self.strafe(self.a.seek)
+                if toe_contacts:
+                    # A single hit, or an early double miss, can occur while the probe
+                    # points into the corner. Turn first; one late double miss may
+                    # justify a small sideways search, followed by another A/P.
+                    seek = (min(self.a.seek, TOE_TURN_SEEK_STEP)
+                            if -turned >= TOE_TURN_SEEK_FROM and not (a_hit or p_hit) and seeked == 0.0 else 0.0)
+                else:
+                    seek = self.a.seek if abs(turned) >= TURN_SEEK_FROM and seeked < TURN_SEEK_MAX else 0.0
+                if seek > 0.0:
+                    moved = self.strafe(seek)
+                    seeked += seek if toe_contacts else moved
                     self.log(ev='turn_seek', turned=round(turned, 1), strafed=round(seeked))
                     step = 0.0
                     continue
