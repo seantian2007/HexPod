@@ -60,6 +60,7 @@ FRONT_LIFT = 30.0       # mm: front probes lift only this much (was 50): -0.8 s 
 # /mnt/project-files/dec12-experiment/sim/probe_geometry/final.py.
 G_FWD = 75.0            # mm forward before the bend (the same forward reach as F at FRONT_MAX 80)
 G_FWD2 = 45.0           # mm: the second, shorter-bend probe that gives a second point on an ahead-left wall
+G_REPEAT_TOL_MM = 22.0   # planar distance between repeated commanded toe contacts
 G_MAX = 135.0           # mm: path length cap (firmware PROBE_G_MAX); fwd 75 -> 60 mm left
 G_LEFT_OFFSET = 13.0    # mm the toe moves on after meeting a wall before the contact is confirmed (front line b)
 SIDE_MARGIN = 15.0      # side probes go fast until this far short of the ext the last gap predicts
@@ -291,29 +292,46 @@ class Follower:
         self.log(ev='front_false', ext=f['ext'])
         return dict(f, contact=False)
 
+    def _confirm_g_contact(self, first, fwd):
+        """Accept a slow G hit only when another hit supports the same contact."""
+        hits = [first]
+        for _ in range(2):
+            limit = min(G_MAX, max(hit['ext'] for hit in hits) + 15.0)
+            repeat = self.bot.probe('G', max_mm=limit, lift_mm=FRONT_LIFT, reach=fwd)
+            if not repeat['contact']:
+                return repeat
+            repeat_left = repeat['ext'] > fwd + 1.0
+            for hit in hits:
+                hit_left = hit['ext'] > fwd + 1.0
+                separation = math.dist(hit['contact_point'][:2], repeat['contact_point'][:2])
+                if hit_left == repeat_left and separation <= G_REPEAT_TOL_MM:
+                    return repeat
+            self.log(ev='probe_conflict', side='G', reach=fwd, ext_first=first['ext'],
+                     ext_repeat=repeat['ext'],
+                     distance=round(math.dist(hits[-1]['contact_point'][:2], repeat['contact_point'][:2]), 1))
+            hits.append(repeat)
+        return dict(repeat, contact=False)
+
     def front_g(self, fwd=G_FWD):
-        """Front probe with the L path (side G), confirmed the same way as F. The result has left=True
-        when the contact came past the bend (a wall ahead-left), with the wall point (bx, by) in the body
-        frame; a contact before the bend is a wall straight ahead, ext read like an F probe."""
-        f = self.bot.probe('G', max_mm=G_MAX, lift_mm=FRONT_LIFT, v_fast=FRONT_V, slow_from=G_MAX, reach=fwd)
-        if f['contact']:
-            g = self.bot.probe('G', max_mm=min(G_MAX, f['ext'] + 15), lift_mm=FRONT_LIFT, reach=fwd)
-            if not g['contact']:
-                self.log(ev='front_false', ext=f['ext'])
-                return dict(f, contact=False, left=False)
-            f = g
+        """Probe forward and then left. Confirm the hit before classifying its path segment."""
+        first = self.bot.probe('G', max_mm=G_MAX, lift_mm=FRONT_LIFT, v_fast=FRONT_V,
+                               slow_from=G_MAX, reach=fwd)
+        if not first['contact']:
+            return dict(first, left=False)
+        if self.toe_contacts:
+            f = self._confirm_g_contact(first, fwd)
         else:
+            f = self.bot.probe('G', max_mm=min(G_MAX, first['ext'] + 15), lift_mm=FRONT_LIFT, reach=fwd)
+        if not f['contact']:
+            self.log(ev='front_false', ext=first['ext'])
+            return dict(f if self.toe_contacts else first, contact=False, left=False)
+        if f['ext'] <= fwd + 1.0:
             return dict(f, left=False)
-        left = f['ext'] > fwd + 1.0
-        if left:
-            if self.toe_contacts:
-                bx, by, _ = f['contact_point']
-            else:
-                bx, by = L1_X + fwd, L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET)
-            f = dict(f, left=True, bx=bx, by=by)
+        if self.toe_contacts:
+            bx, by, _ = f['contact_point']
         else:
-            f = dict(f, left=False)
-        return f
+            bx, by = L1_X + fwd, L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET)
+        return dict(f, left=True, bx=bx, by=by)
 
     def side(self):
         """Side probe, fast until SIDE_MARGIN short of where the last gap says the wall is."""
