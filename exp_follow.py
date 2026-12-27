@@ -301,7 +301,7 @@ def parse(desc, cal):
     ap.add_argument('--seek', type=float, default=40)
     ap.add_argument('--seek-max', type=float, default=250)
     ap.add_argument('--corners', type=int, default=0 if cal else 14, help='optional corner limit (0: continue until closure)')
-    ap.add_argument('--max-steps', type=int, default=400,
+    ap.add_argument('--max-steps', type=int, default=0 if cal else 400,
                     help='optional control-pass limit (0 disables); a successful run ends at loop closure')
     ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
                     help='direct side-gap feedback or online GapEKF')

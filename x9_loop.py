@@ -793,6 +793,21 @@ class LoopFollower(x8.Follower):
                         self._point(0.0, lp['gap'], 'L')
                         self.log(ev='convex_side_confirm', angle=round(angle, 1), gap=round(lp['gap'], 1))
                         return dict(deg=x9_close.wrap(target - self.bot.yaw()), gap=lp['gap'])
+                    if a_hit and not p_hit and walked < CONVEX_WALK_MAX:
+                        # A and L see a face, while the rear stroke may still be
+                        # behind its endpoint. Translate before scanning; turning
+                        # on a slippery floor can move all three toes out of reach.
+                        n_pending = len(self.pending)
+                        self._face_search = True
+                        try:
+                            step, obstacle = self.walk_watching(min(PROBE_DX, CONVEX_WALK_MAX - walked))
+                        finally:
+                            self._face_search = False
+                            del self.pending[n_pending:]
+                        walked += step
+                        if step > 1.0 and obstacle is None:
+                            self.log(ev='convex_extend_baseline', walked=round(step,1))
+                            continue
             if self.toe_contacts and not touch and (a_hit or p_hit) and not scanned:
                 scanned = True
                 candidate = self.scan_convex_line(yaw_old, -20.0 if a_hit else 20.0)
@@ -1421,6 +1436,67 @@ class LoopFollower(x8.Follower):
         w = self.stepped_turn(yaw_old, first=0.0, max_turn=TURN_MAX if fg is not None else SHALLOW_TURN_MAX)
         return self.settle('concave', yaw_old, w)
 
+    def confirm_enter_front_line(self, incoming, first):
+        """Orient toward the measured face, then bring the rear side stroke past its endpoint."""
+        origin = self.bot.yaw()
+        side_hints = [first]
+        bearings = []
+        count = len(self.pending)
+        if first[2] == 'G':
+            second_probe = self.front_g(x8.G_FWD2)
+            if second_probe.get('left'):
+                second = self.pending[-1]
+                side_hints.append(second)
+                bearings.append(math.degrees(math.atan2(first[1]-second[1], first[0]-second[0])))
+        # When the forward stroke meets the face head-on, its normal is
+        # unknown. The earlier endpoint and the forward toe span the new wall.
+        ends = [p for p in self.pending[:count] if p[2] == 'S']
+        if ends and math.dist(ends[-1][:2], first[:2]) >= 2 * PROBE_DX:
+            end = ends[-1]
+            bearings.append(math.degrees(math.atan2(first[1]-end[1], first[0]-end[0])))
+        tried = []
+        try:
+            for measured in bearings:
+                turn = (measured-incoming) % 180
+                target = incoming + turn
+                if not HEADING_CORNER_DEG <= turn <= 155 or any(abs(turn-v)<10 for v in tried):
+                    continue
+                tried.append(turn)
+                npts, nangles = len(self.cur['pts']), len(self._apy)
+                self._turn_in_steps(x9_close.wrap(target - self.bot.yaw()))
+                distance = 0.0
+                # The triggering front toe can lie an entire front-to-rear
+                # baseline ahead of P. A single A hit is useful progress.
+                for attempt in range(8):
+                    line = self.sample_side_line()
+                    if line is not None:
+                        check, off = self._trial_line(line,side_hints)
+                        if abs(x9_close.wrap(check-target)) <= AP_CONFIRM and off <= SHIFT_MAX:
+                            self.log(ev='enter_front_line', corner=round(turn,1), gap_error=round(off,1),
+                                     advance=round(distance))
+                            self.pending[:] = side_hints
+                            return line
+                    a_hit, p_hit = self.bot.last_ap
+                    if attempt >= 2 and not a_hit and not p_hit:
+                        break
+                    if attempt == 7:
+                        break
+                    self._face_search = True
+                    moved, blocked = self.walk_watching(PROBE_DX)
+                    distance += moved
+                    if blocked is not None or moved < 1:
+                        break
+                if distance > 1:
+                    self.walk(-distance)
+                self._turn_in_steps(x9_close.wrap(origin-self.bot.yaw()))
+                del self.cur['pts'][npts:]
+                del self._apy[nangles:]
+                self.log(ev='enter_front_rejected', corner=round(turn,1), advance=round(distance))
+            del self.pending[count:]
+            return None
+        finally:
+            self._face_search = False
+
     def find_face_beyond_end(self):
         """Test whether the near end of the outgoing wall is still ahead.
 
@@ -1564,6 +1640,10 @@ class LoopFollower(x8.Follower):
         # No walk on until P is beside the wall too (Sean 2026-11-29: walls can be short, keep the
         # length for the next corner): A, 60 mm ahead of L2, is already beside it, so settle
         # measures the angle with L + A, and refine_angle() redoes it with A/P after one step.
+        if self.toe_contacts and fg is not None and not touched and len(self.pending) > n_pend:
+            line = self.confirm_enter_front_line(yaw_old, self.pending[-1])
+            if line is not None:
+                return self.settle('convex', yaw_old, line)
         ahead = self.pending[n_pend:]            # a wall ahead now is the wall AFTER the new one
         del self.pending[n_pend:]
         self.log(ev='enter', walked=round(walked), touched=int(touched), start=round(start),

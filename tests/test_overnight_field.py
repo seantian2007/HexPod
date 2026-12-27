@@ -89,3 +89,82 @@ class OvernightFieldTest(unittest.TestCase):
         self.assertFalse(o._face_search)
         self.assertEqual(motions[1], ('walk', -40))
         self.assertEqual(motions[0][1], -motions[2][1])
+
+    def test_front_face_can_be_confirmed_after_rear_stroke_clears_endpoint(self):
+        o = LoopFollower.__new__(LoopFollower)
+        o.pending = [(50, 50, 'G')]
+        o.walls = [{'pts': []}]
+        o._apy = []
+        o.log = lambda **kwargs: None
+        yaw = [90.0]
+        o.bot = SimpleNamespace(yaw=lambda: yaw[0], last_ap=(True, False))
+        o._turn_in_steps = lambda d: yaw.__setitem__(0, yaw[0] + d)
+        def second(reach):
+            o.pending.append((20,20,'G'))
+            return {'left':True}
+        o.front_g = second
+        calls = []
+        def walk(distance):
+            self.assertTrue(o._face_search)
+            calls.append(distance)
+            return distance,None
+        o.walk_watching=walk
+        o.sample_side_line = lambda: {'deg':0.,'gap':40.} if len(calls)==3 else None
+        o._trial_line = lambda w,points:(45.0,5.0)
+        self.assertIsNotNone(o.confirm_enter_front_line(0.,o.pending[0]))
+        self.assertEqual(len(calls),3)
+        self.assertEqual(len(o.pending),2)
+        self.assertFalse(o._face_search)
+        self.assertAlmostEqual(yaw[0],45.0)
+
+    def test_front_face_restores_pose_and_drops_rejected_contacts(self):
+        o = LoopFollower.__new__(LoopFollower)
+        first=(50,50,'G')
+        o.pending=[first]
+        o.walls=[{'pts':['original']}]
+        o._apy=[]
+        o.log=lambda **kwargs: None
+        yaw=[90.0]
+        o.bot=SimpleNamespace(yaw=lambda:yaw[0],last_ap=(False, False))
+        o._turn_in_steps=lambda d:yaw.__setitem__(0,yaw[0]+d)
+        def second(reach):
+            o.pending.append((20,20,'G'))
+            return {'left':True}
+        def missing():
+            o.cur['pts'].append('tentative')
+            o._apy.append('tentative')
+            return None
+        o.front_g=second
+        o.sample_side_line=missing
+        o.walk_watching=lambda d:(13.,20.)
+        rollback=[]
+        o.walk=rollback.append
+        self.assertIsNone(o.confirm_enter_front_line(0.,first))
+        self.assertEqual(rollback,[-13.0])
+        self.assertEqual(o.pending,[first])
+        self.assertEqual(o.cur['pts'],['original'])
+        self.assertEqual(o._apy,[])
+        self.assertAlmostEqual(yaw[0],90.)
+        self.assertFalse(o._face_search)
+
+    def test_formal_lap_stops_at_closure_with_optional_test_limits(self):
+        from unittest.mock import patch
+        import exp_follow
+        with patch('sys.argv',['exp4_formal.py']):
+            args=exp_follow.parse('formal mapping',True)
+            self.assertEqual((args.corners,args.max_steps),(0,0))
+        with patch('sys.argv',['exp4_formal.py','--max-steps','240']):
+            self.assertEqual(exp_follow.parse('formal mapping',True).max_steps,240)
+
+    def test_graph_keeps_only_the_collinear_accepted_probe_sequence(self):
+        from utils.backend import provisional_side_frames
+        def burst(start):
+            return [dict(ev='probe',side=side,frame=start+j,contact=True,contact_point=[0,0,0])
+                    for j,side in enumerate(('A','P','L'))]
+        events = ([dict(ev='turn_start')] + burst(1)
+                  + [dict(ev='step',step_ev='turn_line',off=8.0),dict(ev='motion_start')]
+                  + burst(10) + [dict(ev='step',step_ev='turn_line',off=.5)]
+                  + [dict(ev='corner')])
+        self.assertEqual(provisional_side_frames(events,6.),{1,2,3})
+        events[-1]=dict(ev='turn_abort')
+        self.assertEqual(provisional_side_frames(events,6.),{1,2,3,10,11,12})

@@ -261,6 +261,49 @@ def logged_translations(events, frames):
             yield int(a), int(b), event['action'], odo
 
 
+def provisional_side_frames(events, line_tolerance):
+    """Exclude search contacts, retaining the stationary triplet that verified an accepted wall."""
+    provisional = set()
+    burst = []
+    accepted = []
+    aligning = False
+    last_side_frame = None
+    for event in events:
+        kind = event.get('ev')
+        if kind == 'turn_start':
+            aligning = True
+            last_side_frame = None
+            burst, accepted = [], []
+        elif kind == 'turn_abort':
+            aligning = False
+        elif kind == 'corner':
+            aligning = False
+            provisional.discard(last_side_frame)
+            provisional.difference_update(accepted)
+        elif aligning and kind == 'motion_start':
+            burst.clear()
+        elif aligning and kind == 'step':
+            step = event.get('step_ev')
+            if step == 'turn_step':
+                accepted = []
+            elif step in ('turn_line', 'turn_confirm'):
+                offset = event.get('off')
+                triplet = burst[-3:]
+                if (offset is not None and abs(offset) <= line_tolerance
+                        and [side for side, frame in triplet] == ['A', 'P', 'L']):
+                    accepted = [frame for side, frame in triplet]
+        elif aligning and kind == 'probe' and event.get('side') in ('A', 'P', 'L'):
+            side, frame = event['side'], event.get('frame')
+            if event.get('contact') and event.get('contact_point') is not None:
+                burst.append((side, frame))
+            else:
+                burst.clear()
+            provisional.add(frame)
+            if side == 'L':
+                last_side_frame = frame if event.get('contact') else None
+    return provisional
+
+
 def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.clear()
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
@@ -319,25 +362,9 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     probes = [e for e in evs if e.get('ev') == 'probe' and not e.get('drift_observation') and e.get('frame') is not None
               and not any(start <= e['frame'] <= end for start, end in aborted)]
     if toe_odometry:
-        aligning = False
-        last_side_frame = None
-        provisional = set()
-        for event in evs:
-            kind = event.get('ev')
-            if kind == 'turn_start':
-                aligning = True
-                last_side_frame = None
-            elif kind == 'turn_abort':
-                aligning = False
-            elif kind == 'corner':
-                aligning = False
-                provisional.discard(last_side_frame)  # last side contact taken in settle()
-            elif aligning and kind == 'probe' and event.get('side') in ('A', 'P', 'L'):
-                provisional.add(event.get('frame'))
-                if event['side'] == 'L':
-                    last_side_frame = event['frame'] if event.get('contact') else None
-        probes = [p for p in probes if p.get('frame') not in provisional
-                  or p.get('side') not in ('A', 'P', 'L')]
+        tentative = provisional_side_frames(evs, cfg.get('x9', {}).get('TURN_LINE', 6.0))
+        probes = [e for e in probes if e.get('frame') not in tentative
+                  or e.get('side') not in ('A', 'P', 'L')]
     sweep_past = {}                      # SWEEP: S probe frame -> the toe's x behind the body centre (mm)
     _last_s = None
     for e in evs:
