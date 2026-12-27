@@ -268,6 +268,17 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     rc = cfg.get('robot', {})
     toe_model = cfg.get('probe_model') == 'toe'
     toe_odometry = toe_model and flag('SIMODO')
+    reference = cfg.get('yaw_reference')
+    if toe_model and reference:
+        # Replay the exact continuous, piecewise-linear bias correction used online.
+        segments = [dict(reference, offset_deg=0.0)] + [e for e in evs if e.get('ev') == 'yaw_rate']
+        for i, segment in enumerate(segments):
+            frame0 = segment['frame0']
+            use = F['frame'] >= frame0
+            if i + 1 < len(segments):
+                use &= F['frame'] < segments[i+1]['frame0']
+            use &= np.isfinite(F['imu_yaw'])
+            fr.yaw[use] -= segment['offset_deg'] + segment['rate_dpm'] * (F['frame'][use] - frame0) / 3000.0
     gait = (cfg.get('args') or {}).get('gait') or 'tripod'      # runs before Dec 15 16:13 walked tripod
     SIMT = sim_table(gait) if flag('SIMODO') else None
     calls = ({a: (b, action, odo) for a, b, action, odo in logged_translations(evs, F['frame'])}
@@ -305,8 +316,28 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         return int(np.searchsorted(np.array(ts), frame, side='right')) if ts else 0
 
     # ---- contacts (not from calibration blocks)
-    probes = [e for e in evs if e.get('ev') == 'probe' and e.get('frame') is not None
+    probes = [e for e in evs if e.get('ev') == 'probe' and not e.get('drift_observation') and e.get('frame') is not None
               and not any(start <= e['frame'] <= end for start, end in aborted)]
+    if toe_odometry:
+        aligning = False
+        last_side_frame = None
+        provisional = set()
+        for event in evs:
+            kind = event.get('ev')
+            if kind == 'turn_start':
+                aligning = True
+                last_side_frame = None
+            elif kind == 'turn_abort':
+                aligning = False
+            elif kind == 'corner':
+                aligning = False
+                provisional.discard(last_side_frame)  # last side contact taken in settle()
+            elif aligning and kind == 'probe' and event.get('side') in ('A', 'P', 'L'):
+                provisional.add(event.get('frame'))
+                if event['side'] == 'L':
+                    last_side_frame = event['frame'] if event.get('contact') else None
+        probes = [p for p in probes if p.get('frame') not in provisional
+                  or p.get('side') not in ('A', 'P', 'L')]
     sweep_past = {}                      # SWEEP: S probe frame -> the toe's x behind the body centre (mm)
     _last_s = None
     for e in evs:

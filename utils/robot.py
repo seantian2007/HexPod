@@ -368,8 +368,59 @@ class Robot:
         except TimeoutError:
             pass                               # already stopped (nothing moved): fine
 
+    def measure_yaw_drift(self, duration=30.0):
+        """Measure residual gyro drift at the start of this lap on the stationary robot.
+        Use one-second means so packet duplicates and bursts do not dominate the fit.
+        """
+        samples = {}
+        first = self._frame()['frame']
+        end = time.monotonic() + duration + 2
+        rate = 0.0
+        reason = 'insufficient frames'
+        while time.monotonic() < end:
+            f = self._frame()
+            elapsed = (f['frame'] - first) * 0.02
+            if elapsed >= duration:
+                break
+            if elapsed < 0 or any(abs(f[key]) > 1e-3 for key in ('vx', 'vy', 'w', 'probe')):
+                reason = 'motion during stationary observation'
+                samples.clear()
+                break
+            if math.isfinite(f['imu_yaw']):
+                samples.setdefault(int(elapsed), {})[f['frame']] = (elapsed, f['imu_yaw'])
+            time.sleep(0.04)
+        bins = [(sum(t for t, _ in v.values()) / len(v), sum(y for _, y in v.values()) / len(v))
+                for v in samples.values() if len(v) >= 4]
+        if len(bins) >= 0.8 * duration:
+            tm = sum(t for t, y in bins) / len(bins)
+            ym = sum(y for t, y in bins) / len(bins)
+            slope = sum((t-tm)*(y-ym) for t,y in bins) / sum((t-tm)**2 for t,y in bins)
+            residual = max(abs(y - ym - slope*(t-tm)) for t,y in bins)
+            if residual <= 0.15 and abs(slope) <= 0.05:
+                rate, reason = slope * 60, 'stationary fit'
+            else:
+                reason = 'inconsistent stationary heading'
+        self.yaw_drift_dpm = rate
+        self.yaw_offset_deg = 0.0
+        self.yaw_reference_frame = first
+        self._event('yaw_reference', frame0=first, rate_dpm=rate, bins=len(bins), reason=reason)
+        return rate, first
+
+    def frame_heading(self, frame):
+        rate = getattr(self, 'yaw_drift_dpm', 0.0)
+        if not hasattr(self, 'yaw_reference_frame'):
+            return frame['imu_yaw']
+        return frame['imu_yaw'] - self.yaw_offset_deg - rate * (frame['frame'] - self.yaw_reference_frame) / 3000.0
+
+    def update_yaw_rate(self, rate):
+        frame = self._frame()
+        self.yaw_offset_deg = frame['imu_yaw'] - self.frame_heading(frame)
+        self.yaw_reference_frame = frame['frame']
+        self.yaw_drift_dpm = rate
+        self._event('yaw_rate', frame0=frame['frame'], offset_deg=self.yaw_offset_deg, rate_dpm=rate)
+
     def yaw(self):
-        y = self._frame()['imu_yaw']
+        y = self.frame_heading(self._frame())
         if math.isnan(y):
             raise RuntimeError('IMU heading not ready: let the robot stand still for 2 s')
         return y
@@ -525,7 +576,7 @@ class Robot:
             lx = -abs(ly) * math.tan(math.radians(self.drift_deg))
             rx = 0.0
             if hold_heading and not math.isnan(f['imu_yaw']):
-                rx = -clip((yaw0 - f['imu_yaw']) / 10.0, -0.3, 0.3)   # small turn back to yaw0
+                rx = -clip((yaw0 - self.frame_heading(f)) / 10.0, -0.3, 0.3)   # small turn back to yaw0
             self.sticks = (lx, ly, rx)
             time.sleep(1 / RATE)
         self.sticks = (0.0, 0.0, 0.0)
@@ -534,7 +585,7 @@ class Robot:
         f = self._frame()
         dx, dy = f['odo_x'] - x0, f['odo_y'] - y0
         self.last_walk_odo = self._command_delta(first, f)
-        self.last_translation_yaw = first.get('imu_yaw')
+        self.last_translation_yaw = self.frame_heading(first)
         got = math.hypot(dx, dy)
         self._moved(got, need, 'walk')
         self._motion_end(motion, first, f)
@@ -564,7 +615,7 @@ class Robot:
             lx = -math.copysign(clip((need - done) / 40.0, 0.3, 1.0), dist)   # stick left (lx < 0) = left
             rx = 0.0
             if hold_heading and not math.isnan(f['imu_yaw']):
-                rx = -clip((yaw0 - f['imu_yaw']) / 10.0, -0.3, 0.3)
+                rx = -clip((yaw0 - self.frame_heading(f)) / 10.0, -0.3, 0.3)
             self.sticks = (lx, 0.0, rx)
             time.sleep(1 / RATE)
         self.sticks = (0.0, 0.0, 0.0)
@@ -574,7 +625,7 @@ class Robot:
         got = math.hypot(f['odo_x'] - x0, f['odo_y'] - y0)
         self._moved(got, need, 'strafe')
         self.last_strafe_odo = self._command_delta(first, f)
-        self.last_translation_yaw = first.get('imu_yaw')
+        self.last_translation_yaw = self.frame_heading(first)
         self._motion_end(motion, first, f)
         return math.copysign(got * scale, dist)
 
@@ -599,10 +650,11 @@ class Robot:
                 raise RuntimeError(line)
             time.sleep(2.0)                          # a retry can find the last probe still busy
             return None
-        if line.startswith('probe side='):
+        expected = f'probe side={side} '
+        if line.startswith(expected):
             return line
         try:
-            return self.link.wait_for('probe side=', PROBE_REPLY_S)   # high probes slide the body: ~15 s
+            return self.link.wait_for(expected, PROBE_REPLY_S)   # high probes slide the body: ~15 s
         except TimeoutError:
             return None
 

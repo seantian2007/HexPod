@@ -110,6 +110,13 @@ class ExpFollower(x9_loop.LoopFollower):
         self.log(ev='cal_booked', side=res['side'], probe=b['probe_mm'], odo_mm=b['odo_mm'], lat=b['lat_mm'],
                  corr=round(corr, 1), clipped=int(corr != want))
 
+    def observe_wall_drift(self):
+        self.rlog.ctx['drift_observation'] = True
+        try:
+            super().observe_wall_drift()
+        finally:
+            del self.rlog.ctx['drift_observation']
+
     def concave(self, fgap):
         first = -x9_loop.TURN_STEP
         if getattr(self.a, 'end_ap', True):
@@ -293,7 +300,7 @@ def parse(desc, cal):
     ap.add_argument('--clear-short', type=float, default=x9_loop.CLEAR_SHORT)
     ap.add_argument('--seek', type=float, default=40)
     ap.add_argument('--seek-max', type=float, default=250)
-    ap.add_argument('--corners', type=int, default=14, help='safety stop after this many corners')
+    ap.add_argument('--corners', type=int, default=0 if cal else 14, help='optional corner limit (0: continue until closure)')
     ap.add_argument('--max-steps', type=int, default=400,
                     help='optional control-pass limit (0 disables); a successful run ends at loop closure')
     ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
@@ -400,6 +407,10 @@ def run_lap(name, desc, cal):
     try:
         bot.ready()
         input('robot next to the start wall on its LEFT, L2 toe ~25 mm away. Enter to start: ')
+        if toe_model and cal:
+            print('Measuring residual gyro drift for 30 s. Keep the robot still.')
+            rate, frame0 = bot.measure_yaw_drift()
+            run.add_config(yaw_reference=dict(rate_dpm=rate, frame0=frame0))
         run.ev('start')
         fol.run()
     except (TimeoutError, RuntimeError, ConnectionError) as e:

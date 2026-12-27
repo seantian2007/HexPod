@@ -179,6 +179,9 @@ class LoopFollower(x8.Follower):
         self._shallow_retry_at = 0
         self._turn_retries = 0
         self._right_probe_at = 1
+        self._drift_wall = None
+        self._wall_rates = {}
+        self._first_return_heading = None
         self._n_walls = []               # Dec 15: slip learned on each finished wall (slip_prior)
         self._wid = 0                    # wall index, +1 at every mark() (= the run log's wall)
         self._apy = []                   # (t min, wall index, wall direction in the gyro frame) per A/P
@@ -305,7 +308,7 @@ class LoopFollower(x8.Follower):
     def front(self):
         f = super().front()
         if (self.toe_contacts and getattr(self.a, 'right_probe', False) and not f['contact']
-                and self._mark is None and self.k >= self._right_probe_at):
+                and (getattr(self, '_face_search', False) or (self._mark is None and self.k >= self._right_probe_at))):
             self._right_probe_at = self.k + 3
             right = self.bot.probe('H', max_mm=x8.FRONT_MAX, lift_mm=x8.FRONT_LIFT)
             if right['contact']:
@@ -354,7 +357,7 @@ class LoopFollower(x8.Follower):
         if checking and abs(turn) >= HEADING_CORNER_DEG:
             del self.cur['pts'][n_points:]
             del self._apy[n_angles:]
-            if -CORNER_RANGE[1] <= turn < 0.0 and self.confirm_side_transition(old_yaw, measured):
+            if abs(turn) <= CORNER_RANGE[1] and self.confirm_side_transition(old_yaw, measured):
                 return 0.0
             self._turn_in_steps(x9_close.wrap(old_yaw - self.bot.yaw()))
             self._heading_check = False
@@ -400,13 +403,27 @@ class LoopFollower(x8.Follower):
                 error = lp['gap'] - self.a.gap
                 self.strafe(max(-self.a.seek, min(self.a.seek, error)))
                 w = self.sample_side_line()
-        if w is not None:
-            heading = self.bot.yaw() + w['deg']
-            if (abs(x9_close.wrap(heading - candidate)) <= AP_CONFIRM
-                    and x9_close.wrap(heading - yaw_old) <= -HEADING_CORNER_DEG):
-                self.log(ev='side_transition_confirmed', corner=round(x9_close.wrap(heading - yaw_old), 1))
-                self._shallow = True
-                return self.settle('concave', yaw_old, w)
+        outward = x9_close.wrap(candidate - yaw_old) > 0.0
+        advance = 0.0
+        for check in range(3 if outward else 1):
+            if w is not None:
+                turn = x9_close.wrap(self.bot.yaw() + w['deg'] - yaw_old)
+                if (abs(x9_close.wrap(self.bot.yaw() + w['deg'] - candidate)) <= AP_CONFIRM
+                        and abs(turn) >= HEADING_CORNER_DEG and (turn > 0) == outward):
+                    self.log(ev='side_transition_confirmed', corner=round(turn, 1), advance=round(advance))
+                    self._shallow = True
+                    return self.settle('convex' if outward else 'concave', yaw_old, w)
+            if not outward or check == 2:
+                break
+            # At a shallow outside bend P may still hit the incoming wall after rotation.
+            # Move one probe baseline along the candidate face, watching the front each time.
+            moved, front = self.walk_watching(PROBE_DX)
+            advance += moved
+            if front is not None or moved < 1.0:
+                break
+            w = self.sample_side_line()
+        if advance:
+            self.walk(-advance)
         self.cancel_turn()
         self.wall_yaw = yaw_old
         return False
@@ -435,12 +452,101 @@ class LoopFollower(x8.Follower):
                 self.set_line(self.cur, self.cur['pts'])
         return res
 
+    def raw_wall_direction(self, wall_yaw):
+        frame = self.bot._frame()
+        offset = x9_close.wrap(wall_yaw - self.bot.frame_heading(frame))
+        return frame['frame'] / 3000.0, frame['imu_yaw'] + offset
+
+    def wall_drift_rate(self):
+        rates = sorted(self._wall_rates.values())
+        if len(rates) < 3:
+            return None
+        median = rates[len(rates)//2]
+        coherent = [v for v in rates if abs(v-median) < 0.55]
+        return sum(coherent)/len(coherent) if len(coherent) > len(rates)/2 else None
+
+    def observe_wall_drift(self):
+        """Reobserve a wall after moving along it. Its physical direction is constant."""
+        if not hasattr(self.bot, 'yaw_reference_frame') or self.wall_yaw is None:
+            return
+        minute = self._tmin()
+        if self._drift_wall != self._wid:
+            self._drift_wall = self._wid
+            self._drift_sample = self.raw_wall_direction(self.wall_yaw)
+            self._wall_observations = [self._drift_sample]
+            self._next_drift_sample = minute + 1.5
+        if minute < self._next_drift_sample or self.dist < 80:
+            return
+        self._next_drift_sample = minute + 2.5
+        n0, na = len(self.cur['pts']), len(self._apy)
+        line = self.sample_side_line()
+        del self.cur['pts'][n0:]
+        del self._apy[na:]
+        if line is None or abs(line['deg']) > AP_TRUST:
+            return
+        minute, direction = self.raw_wall_direction(self.bot.yaw() + line['deg'])
+        t0, heading0 = self._drift_sample
+        rate = x9_close.wrap(direction - heading0) / (minute - t0)
+        if abs(rate) > 2.5:
+            return
+        self._wall_rates[self._wid] = rate
+        # For the first long wall, several spaced, collinear observations can
+        # establish the local reference before three distinct walls are available.
+        observations = self._wall_observations
+        observations.append((minute, direction))
+        rates = [x9_close.wrap(h - heading0) / (t - t0) for t, h in observations[1:]]
+        consistent = len(rates) >= 3 and max(rates[-3:]) - min(rates[-3:]) <= 0.55
+        estimate = self.wall_drift_rate()
+        if consistent and estimate is None:
+            estimate = sorted(rates[-3:])[1]
+        if estimate is not None and abs(estimate - self.bot.yaw_drift_dpm) > 0.12:
+            self.bot.update_yaw_rate(estimate)
+        if consistent:
+            measured = self.bot.yaw() + line['deg']
+            delta = x9_close.wrap(measured - self.wall_yaw)
+            if 2.0 < abs(delta) <= AP_TRUST:
+                # Only the reference for upcoming maneuvers changes here. The
+                # already committed corner and its observed entry pose stay fixed.
+                self.wall_yaw = measured
+                self.log(ev='wall_reference', change=round(delta, 2), observations=len(rates))
+
+    def increasing_gap(self, observed, predicted):
+        """A reachable but receding face can be a shallow outside bend."""
+        if self.toe_contacts and self.wall_yaw is not None and observed > predicted:
+            # L was just measured. P is one probe baseline behind it; a nearer P
+            # suggests the face is swinging out of reach ahead of the robot.
+            rear = self.bot.probe('P')
+            if rear['contact'] and min(rear['gap'], observed) > AP_TOUCH:
+                angle = math.degrees(math.atan2(observed - rear['gap'], PROBE_DX))
+                candidate = self.bot.yaw() + angle
+                old = self.wall_yaw
+                change = x9_close.wrap(candidate - old)
+                if HEADING_CORNER_DEG <= change <= 55.0:
+                    self.log(ev='receding_face', angle=round(change, 1))
+                    if self.confirm_side_transition(old, candidate):
+                        return False
+                    self._turn_in_steps(x9_close.wrap(old - self.bot.yaw()))
+        return super().increasing_gap(observed, predicted)
+
     def hold_far_gap(self, observed):
-        if self.toe_contacts and observed > x8.EKF_BAND[1]:
-            self.log(ev='gap_hold', gap=round(observed, 1))
-            self.need_align = self._heading_check = True
-            return True
-        return False
+        if not self.toe_contacts or observed <= x8.EKF_BAND[1]:
+            return False
+        # A fixed sideways command can repeatedly undershoot on a slick floor.
+        # Permit a normal guarded forward step only after both ends of the toe
+        # baseline agree that this is still the same reachable straight wall.
+        wall = self.wall_yaw
+        if wall is not None and getattr(self, '_gap_hold_at', -2) >= self.k - 1:
+            reading = self.bot.wall_angle(None)
+            if reading is not None and abs(x9_close.wrap(self.bot.yaw() + reading['deg'] - wall)) <= TURN_OK:
+                gap = (reading['gap_a'] + reading['gap_p']) / 2
+                if abs(gap - observed) <= TURN_LINE and not self.front()['contact']:
+                    self.log(ev='gap_advance', gap=round(observed, 1))
+                    self._gap_hold_at = self.k
+                    return False
+        self._gap_hold_at = self.k
+        self.log(ev='gap_hold', gap=round(observed, 1))
+        self.need_align = self._heading_check = True
+        return True
 
     def ekf_step(self):
         """X8's EKF step + the heading check (Dec 12 run 162420): a heading error looks like slip to the
@@ -604,11 +710,41 @@ class LoopFollower(x8.Follower):
         self.keep_gap(r['gap'] if r['contact'] else w['gap'])
         if self.settled_lp:
             self.refine_angle()
+        if len(self.corners) == 1 and hasattr(self.bot, 'yaw_reference_frame'):
+            self._first_return_heading = self.raw_wall_direction(self.wall_yaw)
         if self.loop_closed():
             return True
         if self.a.height:
             self.measure_height()
         return True
+
+    def scan_convex_line(self, yaw_old, first):
+        """Reacquire an oblique wall by rotation, confirming a line with three toe contacts.
+        Restore the entry heading if no consistent outgoing line is seen.
+        """
+        origin = self.bot.yaw()
+        sign = -1.0 if first <= 0.0 else 1.0
+        offsets = [first, 22.0 * sign, -22.0 * sign, 42.0 * sign, -42.0 * sign]
+        tried = []
+        for offset in offsets:
+            if any(abs(offset - other) < 6.0 for other in tried):
+                continue
+            tried.append(offset)
+            self._turn_in_steps(x9_close.wrap(origin + offset - self.bot.yaw()))
+            n0 = len(self.cur['pts'])
+            line = self.sample_side_line()
+            if line is not None and abs(line['deg']) <= AP_TRUST:
+                direction = self.bot.yaw() + line['deg']
+                angle = x9_close.wrap(direction - yaw_old)
+                if 18.0 <= angle <= 155.0:
+                    self._turn_in_steps(x9_close.wrap(direction - self.bot.yaw()))
+                    repeat = self.sample_side_line()
+                    if repeat is not None and abs(repeat['deg']) <= AP_CONFIRM:
+                        self.log(ev='convex_scan_confirm', angle=round(angle, 1))
+                        return repeat
+            del self.cur['pts'][n0:]
+        self._turn_in_steps(x9_close.wrap(origin - self.bot.yaw()))
+        return None
 
     def convex_settle(self, yaw_old):
         """Dec 15 lap 10 (Sean: the gyro gives the wall angle): after a convex turn the wall direction is the
@@ -623,6 +759,7 @@ class LoopFollower(x8.Follower):
         if abs(d) > 2.0:
             self.bot.turn(d)
         walked = 0.0
+        scanned = False
         for k in range(CONVEX_AP_TRIES):
             w = self.bot.wall_angle(None)
             a_hit, p_hit = self.bot.last_ap
@@ -637,6 +774,11 @@ class LoopFollower(x8.Follower):
                     return dict(deg=w['deg'], gap=gap)
                 # a big A/P after a gyro turn = a probe on something else (wall end, notch): keep the gyro,
                 # only use the gap
+                if self.toe_contacts and not scanned:
+                    scanned = True
+                    candidate = self.scan_convex_line(yaw_old, w['deg'])
+                    if candidate is not None:
+                        return candidate
                 self.log(ev='convex_ap_ignored', angle=round(w['deg'], 1), dev=round(dev, 1))
                 return dict(deg=x9_close.wrap(target - self.bot.yaw()), gap=gap)
             self.log(ev='convex_miss', round=k + 1, a=round(gap_a, 1) if a_hit else None,
@@ -651,6 +793,11 @@ class LoopFollower(x8.Follower):
                         self._point(0.0, lp['gap'], 'L')
                         self.log(ev='convex_side_confirm', angle=round(angle, 1), gap=round(lp['gap'], 1))
                         return dict(deg=x9_close.wrap(target - self.bot.yaw()), gap=lp['gap'])
+            if self.toe_contacts and not touch and (a_hit or p_hit) and not scanned:
+                scanned = True
+                candidate = self.scan_convex_line(yaw_old, -20.0 if a_hit else 20.0)
+                if candidate is not None:
+                    return candidate
             if touch:
                 self.strafe(-AP_BACKOFF)             # toe against the wall: away from it
             elif a_hit and not p_hit and walked < CONVEX_WALK_MAX:
@@ -849,6 +996,16 @@ class LoopFollower(x8.Follower):
         gyro = (hn - h1) if (h1 is not None and hn is not None) else None
         ok_gyro = gyro is not None and abs(abs(gyro) - 360.0) <= LOOP_GYRO_TOL and gyro * total > 0
         ok_turn = ok_sum or ok_gyro
+        if getattr(self.bot, 'yaw_reference_frame', None) is not None:
+            winding = self.wall_yaw - self.walls[1]['yaw']
+            rate = self.wall_drift_rate()
+            if rate is not None and self._first_return_heading is not None:
+                minute, direction = self.raw_wall_direction(self.wall_yaw)
+                t0, heading0 = self._first_return_heading
+                winding = direction - heading0 - rate * (minute - t0)
+            tolerance = min(12.0, max(5.0, abs(c1['corner_deg']) * 0.40))
+            self.log(ev='winding_check', winding=round(winding, 2), tolerance=round(tolerance, 2))
+            ok_turn = ok_turn and abs(abs(winding) - 360.0) <= tolerance
         ok_type = cn['kind'] == c1['kind'] and abs(cn['corner_deg'] - c1['corner_deg']) <= MATCH_DEG
         # the dead-reckoned corners drift with the gyro too (lap 7: the right corner was 192 cm from
         # corner 1, 0.24 of the perimeter): a drift-corrected 360 lets the position check be looser
@@ -889,12 +1046,16 @@ class LoopFollower(x8.Follower):
         self.new_heading()
         if self.toe_contacts and self._turn_retries:
             first = max(first, -SHALLOW_SINGLE_START)
-        w = self.stepped_turn(yaw_old, first=first)
+        w = self.stepped_turn(yaw_old, first=first, max_turn=155.0 if self.toe_contacts else TURN_MAX)
         if not self.toe_contacts:
             return self.settle('concave', yaw_old, w)
         if w is not None:
             angle = -x9_close.wrap(self.bot.yaw() + w['deg'] - yaw_old)
-            if CORNER_RANGE[0] <= angle <= CORNER_RANGE[1]:
+            if CORNER_RANGE[1] < angle <= 155.0:
+                verified = self.sample_side_line()
+                if verified is not None and abs(verified['deg'] - w['deg']) <= TURN_CONFIRM_DIR:
+                    return self.settle('concave', yaw_old, verified)
+            elif CORNER_RANGE[0] <= angle <= CORNER_RANGE[1]:
                 return self.settle('concave', yaw_old, w)
         self._turn_in_steps(x9_close.wrap(yaw_old - self.bot.yaw()))
         self.cancel_turn()
@@ -932,7 +1093,11 @@ class LoopFollower(x8.Follower):
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
                 if step < 0.0 and (blind or expected is not None) and abs(cur + step) > max_turn:
-                    break
+                    if not toe_contacts or max_turn <= TURN_MAX or expected is not None:
+                        break
+                    step = -max_turn - cur
+                    if step >= -2.0:
+                        break
                 blind = False
                 self.bot.turn(step)
             turned = x9_close.wrap(self.bot.yaw() - yaw_old)
@@ -1339,6 +1504,11 @@ class LoopFollower(x8.Follower):
                 # Dec 15: L2 is beside the new wall by dead reckoning and L still misses -> the wall is out
                 # of reach to the left. Walking on (to enter_max) left the robot near the wall's far end.
                 # Find it now with the front probe (seek_by_turn), then settle as usual.
+                if self.toe_contacts:
+                    candidate = self.scan_convex_line(yaw_old, 0.0)
+                    if candidate is not None:
+                        del self.pending[n_pend:]
+                        return self.settle('convex', yaw_old, candidate)
                 if self.seek_by_turn():
                     touched = True
                 break
@@ -1386,28 +1556,38 @@ class LoopFollower(x8.Follower):
         watching ahead, stop with L1 SEEK_FACE_GAP from it, turn back. L2 is then ~a.gap from the wall."""
         self.log(ev='seek_turn_start')
         n_pend = len(self.pending)
+        entry_yaw = self.bot.yaw()
         self.bot.turn(90)
         walked, fg = 0.0, None
-        while fg is None and walked < SEEK_FACE_MAX:
-            w, fg = self.walk_watching(self.a.step)
-            walked += w
-            if w < 1.0 and fg is None:
-                break
+        limit = SEEK_FACE_MAX
+        if self.toe_contacts:
+            limit = min(limit, self.side_toe_y + self.a.gap + self.a.seek_max - x8.L1_X)
+        self._face_search = self.toe_contacts
+        try:
+            while fg is None and limit - walked > 1:
+                w, fg = self.walk_watching(min(self.a.step, limit - walked))
+                walked += w
+                if w < 1.0 and fg is None:
+                    break
+        finally:
+            self._face_search = False
         if self.toe_contacts:
             # Here the front leg looks across the current wall, not ahead to
             # the following wall. The side probes establish the wall on return.
             del self.pending[n_pend:]
         if fg is None:
-            self.bot.turn(-90)
+            if self.toe_contacts and walked > 1:
+                self.walk(-walked)
+            self.bot.turn(x9_close.wrap(entry_yaw - self.bot.yaw()))
             self.log(ev='seek_turn', walked=round(walked), front=None)
             return False
         face = self.side_toe_y + self.a.gap - x8.L1_X       # L1 gap that leaves L2 at a.gap after turning back
-        if fg > face + 10:
+        if fg > face + 10 or (self.toe_contacts and fg < face - 10):
             if self.motion_table is not None:
                 self.walk(fg - face)
             else:
                 self.bot.walk(fg - face)
-        self.bot.turn(-90)
+        self.bot.turn(x9_close.wrap(entry_yaw - self.bot.yaw()))
         self.log(ev='seek_turn', walked=round(walked), front=round(fg, 1))
         for _ in range(4):
             if self.bot.probe('L')['contact']:
@@ -1456,7 +1636,7 @@ class LoopFollower(x8.Follower):
 
     def run(self):
         self.new_wall_record()
-        while not self.closed and len(self.corners) < self.a.corners:
+        while not self.closed and (not self.a.corners or len(self.corners) < self.a.corners):
             if self.a.max_steps and self.k >= self.a.max_steps:
                 break
             self.k += 1
@@ -1477,6 +1657,7 @@ class LoopFollower(x8.Follower):
                 elif self.k == 1:
                     if self.a.height:
                         self.measure_height()
+            self.observe_wall_drift()
             f = self.front()
             if f['contact'] and f.get('left'):
                 if not self._ignore_left and self.k >= self._shallow_retry_at:

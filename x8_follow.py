@@ -715,6 +715,9 @@ class Follower:
         self.log(ev='walk', walked=round(walked), phi=round(phi, 1), g=round(self.measured_gap, 1))
         return False
 
+    def increasing_gap(self, observed, predicted):
+        return self.wall_ended(predicted)
+
     def hold_far_gap(self, observed):
         return False
 
@@ -746,7 +749,7 @@ class Follower:
                 if d > self.a.gate:                # far more outward than slip can explain: the wall end
                     self.log(ev='ekf_end', gap=round(z, 1), pred=round(e.g, 1), d=round(d, 2))
                     self.last_gap = None
-                    return self.wall_ended(e.g)
+                    return self.increasing_gap(z, e.g)
                 e.update(z)
                 self.log(ev='ekf', gap=round(z, 1), r=round(r, 1), d=round(d, 2), g=round(e.g, 1),
                          n=round(e.n, 1), sig_n=round(e.sig_n, 1))

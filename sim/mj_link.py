@@ -125,6 +125,18 @@ class MjLink(kin_link.SimLink):
             float(rng.uniform(-1.2, 1.2)) if rng is not None else 0.0)        # deg/min, real 0.7-1.2
         self.sim.params['gyro_drift_dpm'] = self.gyro_drift
         self.rng = rng or np.random.default_rng(seed)
+        self.mixed_floor = os.environ.get('SIM_FLOOR_STRIPES') == '1'
+        self.active_bias = os.environ.get('SIM_ACTIVE_GYRO') == '1'
+        if self.mixed_floor:
+            model = self.sim.model
+            pairs = []
+            for foot in self.sim.foot_geoms:
+                match = [i for i,(a,b) in enumerate(zip(model.pair_geom1,model.pair_geom2))
+                         if {a,b} == {self.sim.floor,foot}]
+                if len(match) != 1:
+                    raise ValueError('striped floor requires explicit foot-floor contact pairs')
+                pairs.append(match[0])
+            self.floor_pairs = np.array(pairs)
         self.lines = queue.Queue()
         self.on_line = lambda t: None
         self.frame, self.frame_time = None, 0.0
@@ -188,12 +200,18 @@ class MjLink(kin_link.SimLink):
                 'probe', 'probe_ext']
         k, was_stopped = 0, True
         unwrap, last_yaw = 0.0, None
+        active_seconds = 0.0
         while not self._stop.is_set():
             k += 1
             if self.clock.t - self.last_c > 0.5:                 # the ESP32 stops when the sticks stop coming
                 self.sticks = (0.0, 0.0, 0.0)
             lx, ly, rx = self.sticks
             with self._lock:
+                if self.mixed_floor:
+                    # Per-foot friction on alternating 0.6 m strips in world x.
+                    foot_x = self.sim.data.geom_xpos[self.sim.foot_geoms, 0]
+                    mu = np.where(np.floor(foot_x / 0.6).astype(int) % 2, 0.20, 0.80)
+                    self.sim.model.pair_friction[self.floor_pairs, :2] = mu[:, None]
                 pm = getattr(self, 'pm', None)
                 if pm is not None:
                     tgt = pm.next(self.sim)
@@ -216,7 +234,10 @@ class MjLink(kin_link.SimLink):
                 unwrap = yaw
             last_yaw = yaw
             self.ox, self.oy, self.oyaw = ox, oy, oyaw
-            imu_yaw = unwrap + self.gyro_drift * self.clock.t / 60.0 + self.rng.normal(0, 0.05)
+            if not stopped or pm is not None:
+                active_seconds += DT
+            drift_time = active_seconds if self.active_bias else self.clock.t
+            imu_yaw = unwrap + self.gyro_drift * drift_time / 60.0 + self.rng.normal(0, 0.05)
             ax = acc[0] + IMU_BIAS[0] + self.rng.normal(0, 0.03)
             ay = acc[1] + IMU_BIAS[1] + self.rng.normal(0, 0.03)
             if k % 5 == 0:

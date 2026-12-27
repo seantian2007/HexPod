@@ -114,7 +114,8 @@ def main():
         print('lap ended with', err, flush=True)
     info = dict(kind=a.kind, seed=a.seed, course=a.course, nominal=a.nominal, error=err,
                 sim_seconds=clock.t, real_seconds=_wall.time() - t0,
-                floor_friction=a.friction, physical_probes=os.environ.get('SIM_PHYS_PROBE')=='1',
+                floor_friction=a.friction, striped_floor=getattr(link,'mixed_floor',False),
+                active_gyro_bias=getattr(link,'active_bias',False), link_wall_collisions=os.environ.get('SIM_LINK_WALLS')=='1', physical_probes=os.environ.get('SIM_PHYS_PROBE')=='1',
                 probe_force_n=float(os.environ.get('SIM_PROBE_FN', '3.0')),
                 force_readout=os.environ.get('SIM_FORCE_READOUT')=='1', fixture=a.strategy or None, truth_end=[link.X, link.Y, link.yaw], min_toe=list(getattr(link, 'min_toe', (None, None))),
                 params={k: (v.tolist() if hasattr(v, 'tolist') else v) for k, v in params.items()})

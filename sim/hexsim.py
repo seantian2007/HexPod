@@ -70,6 +70,12 @@ def build_model(model_path=MODEL_PATH, walls=None, wall_t=20.0, wall_h=150.0, he
     if not walls and not aniso:
         return mujoco.MjModel.from_xml_path(model_path)
     spec = mujoco.MjSpec.from_file(model_path)
+    collide_links = os.environ.get('SIM_LINK_WALLS') == '1'
+    if collide_links:
+        for geom in spec.geoms:
+            if geom.name.endswith(('_link', '_servo')):
+                geom.contype = 2           # only walls accept this collision group
+                geom.conaffinity = 0
     if aniso:      # (mu1, mu2): explicit foot-floor contact pairs with two tangential friction coefficients
         for leg in LEGS:
             pr = spec.add_pair()
@@ -86,6 +92,8 @@ def build_model(model_path=MODEL_PATH, walls=None, wall_t=20.0, wall_h=150.0, he
         h = (heights or {}).get(i, wall_h)
         g = spec.worldbody.add_geom()
         g.name = f'wall_{i}'
+        if collide_links:
+            g.conaffinity = 3
         g.type = mujoco.mjtGeom.mjGEOM_BOX
         g.size = [(L + wall_t) / 2000, wall_t / 2000, h / 2000]       # overlap the corners a little
         g.pos = [((x0 + x1) / 2 - uy * wall_t / 2) / 1000, ((y0 + y1) / 2 + ux * wall_t / 2) / 1000, h / 2000]
