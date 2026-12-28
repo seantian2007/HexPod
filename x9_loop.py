@@ -189,7 +189,6 @@ class LoopFollower(x8.Follower):
         self._turn_retries = 0
         self._recovery_count = 0
         self._recovered_at = -1
-        self._right_probe_at = 1
         self._drift_wall = None
         self._wall_rates = {}
         self._straight_chain = WallWinding(PROBE_DX)
@@ -265,6 +264,8 @@ class LoopFollower(x8.Follower):
     def strafe(self, dist):
         heading = self._heading()
         moved = super().strafe(dist)
+        if self.paired_front:
+            self.front_check_needed = True
         _, across = self._advance_pose('strafe', getattr(self.bot, 'last_strafe_odo', None),
                                        heading, (0.0, moved))
         return across
@@ -425,21 +426,49 @@ class LoopFollower(x8.Follower):
             point += (dict(side=f['side'], contact_point=f['contact_point'], probe_frame=f.get('probe_frame')),)
         self.pending.append(point)
 
-    def front(self):
-        f = super().front()
-        if (self.toe_contacts and getattr(self.a, 'right_probe', False) and not f['contact']
-                and (getattr(self, '_face_search', False) or (self._mark is None and self.k >= self._right_probe_at))):
-            self._right_probe_at = self.k + 3
-            right = self.bot.probe('H', max_mm=x8.FRONT_MAX, lift_mm=x8.FRONT_LIFT)
-            if right['contact']:
-                repeat = self.bot.probe('H', max_mm=min(x8.FRONT_MAX, right['ext'] + 15), lift_mm=x8.FRONT_LIFT)
-                if (repeat['contact'] and math.dist(right['contact_point'][:2], repeat['contact_point'][:2])
-                        <= x8.G_REPEAT_TOL_MM):
+    @property
+    def paired_front(self):
+        return self.toe_contacts and getattr(self.a, 'right_probe', False)
+
+    def _right_front(self):
+        """Recheck at the same stop. A shortened miss cannot clear the next forward step."""
+        first = self.bot.probe('H', max_mm=x8.FRONT_MAX, lift_mm=x8.FRONT_LIFT)
+        if not first['contact']:
+            return first
+        hits = [first]
+        for limit in (min(x8.FRONT_MAX, first['ext'] + 15), x8.FRONT_MAX):
+            repeat = self.bot.probe('H', max_mm=limit, lift_mm=x8.FRONT_LIFT)
+            if repeat['contact']:
+                if any(math.dist(hit['contact_point'][:2], repeat['contact_point'][:2]) <= x8.G_REPEAT_TOL_MM
+                       for hit in hits):
                     self.log(ev='right_front_confirm', ext=repeat['ext'])
-                    f = repeat
-        if f['contact']:
-            self._front_point(f)
-        return f
+                    return repeat
+                hits.append(repeat)
+        closest = min(hits, key=self.front_distance)
+        self.log(ev='right_front_unconfirmed', ext=closest['ext'], hits=len(hits),
+                 face_search=bool(getattr(self, '_face_search', False)), probe_frame=closest.get('probe_frame'))
+        return dict(closest, guard_only=True)
+
+    def front(self):
+        """Check both front feet from this stop. Straight contact preempts an ahead-left hint."""
+        left = super().front()
+        selected = left
+        if self.paired_front:
+            right = self._right_front()
+            self.front_check_needed = False
+            if right['contact']:
+                left_ahead = left['contact'] and not left.get('left')
+                if not left_ahead or self.front_distance(right) < self.front_distance(left):
+                    selected = right
+                if selected.get('guard_only'):
+                    # Block the current forward move. Only a confirmed toe can enter
+                    # the map; the caller can still verify the wall with side probes.
+                    if left_ahead:
+                        self._front_point(left)
+                    return selected
+        if selected['contact']:
+            self._front_point(selected)
+        return selected
 
     def front_g(self, fwd=x8.G_FWD):
         f = super().front_g(fwd)
@@ -714,7 +743,7 @@ class LoopFollower(x8.Follower):
         filter, which then crab-walks along the wall with the body turned. Slip above _n_check or the
         steering at its limit EKF_SAT_WALKS walks in a row -> A/P before the next step."""
         ended = super().ekf_step()
-        if ended or self.ekf is None:            # True = wall ended, 'shallow' = side gap closing in
+        if ended or self.ekf is None or self.front_check_needed:
             return ended
         last = self.steps[-1] if self.steps else {}
         if last.get('ev') == 'walk':
@@ -1582,7 +1611,12 @@ class LoopFollower(x8.Follower):
         # A physical back-off from a wall is deliberately kept as clearance.
         if abs(advance) > 1.0:
             self._turn_in_steps(x9_close.wrap(verify_yaw - self.bot.yaw()))
-            self.walk(-advance)
+            if advance < 0 and self.paired_front:
+                returned, blocked = self.walk_watching(-advance)
+                if blocked is not None or returned < -advance - 1.0:
+                    self._stop_probe_recovery('shallow_return_blocked')
+            else:
+                self.walk(-advance)
         if walked > 1.0:
             self._turn_in_steps(x9_close.wrap(approach_yaw - self.bot.yaw()))
             self.walk(-walked)
@@ -1914,7 +1948,9 @@ class LoopFollower(x8.Follower):
             self.log(ev='seek_turn', walked=round(walked), front=None)
             return False
         face = self.side_toe_y + self.a.gap - x8.L1_X       # L1 gap that leaves L2 at a.gap after turning back
-        if fg > face + 10 or (self.toe_contacts and fg < face - 10):
+        if fg > face + 10 and self.paired_front:
+            self.log(ev='seek_front_hold', gap=round(fg, 1))
+        elif fg > face + 10 or (self.toe_contacts and fg < face - 10):
             if self.motion_table is not None:
                 self.walk(fg - face)
             else:
@@ -2001,7 +2037,8 @@ class LoopFollower(x8.Follower):
                     self.pending.clear()
             if f['contact'] and not f.get('left'):
                 g = self.front_distance(f)
-                self.log(ev='front', ext=f['ext'], gap=round(g, 1))
+                self.log(ev='front', side=f.get('side'), ext=f['ext'], gap=round(g, 1),
+                         guard_only=bool(f.get('guard_only')))
                 if not self.concave(g):
                     return
                 continue

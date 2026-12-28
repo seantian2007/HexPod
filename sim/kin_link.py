@@ -200,6 +200,8 @@ class SimLink:
 
         if side in ('L', 'A', 'P'):
             return ray({'L': 0.0, 'A': 60.0, 'P': -60.0}[side], TOE_L2[1], 0, 1, max_mm)
+        if side == 'H':
+            return ray(TOE_L1[0], -TOE_L1[1], 1, 0, max_mm)
         if side in ('F', 'G'):
             x, y = TOE_L1[:2]
             fwd = max(40.0, min(reach or 75.0, 75.0))
@@ -228,7 +230,7 @@ class SimLink:
         by, contact, ext = 'thr', False, max_mm
         point = None
         toe_model = getattr(self, 'probe_model', 'legacy') == 'toe'
-        if toe_model and side in ('L', 'A', 'P', 'F', 'G', 'S'):
+        if toe_model and side in ('L', 'A', 'P', 'F', 'G', 'H', 'S'):
             hit = self._toe_probe(side, max_mm, reach, lift_mm, noise)
             if hit is not None:
                 ext, point, by = hit

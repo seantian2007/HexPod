@@ -3,7 +3,9 @@
 The standard run uses the firmware's commanded toe point for each contact and
 the MuJoCo motion table for translation. Corner and edge scale calibration are
 off. Previous probe models are available with --legacy-probes or an explicit
-legacy calibration mode. Wall heights are a separate diagnostic (--height).
+legacy calibration mode. On hardware the default front check probes L1, then
+R1 (firmware command H), before each forward step. Use --no-right-probe for a
+left-only comparison. Wall heights are a separate diagnostic (--height).
 
 Start beside a wall with the wall on the robot's left:
     python3 exp4_formal.py

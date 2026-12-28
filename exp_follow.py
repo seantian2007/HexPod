@@ -307,8 +307,8 @@ def parse(desc, cal):
                     help='direct side-gap feedback or online GapEKF')
     ap.add_argument('--short-probes', action='store_true',
                     help='formal EKF: acquire a short side contact before alignment and after lateral drift')
-    ap.add_argument('--right-probe', action='store_true',
-                    help='enable the R1 forward probe (requires H-capable firmware on hardware)')
+    ap.add_argument('--right-probe', action=argparse.BooleanOptionalAction, default=None,
+                    help='pair left and right forward probes at each stop (default on formal hardware; requires H)')
     ap.add_argument('--fixed-side-rate', action='store_true',
                     help='use the same scheduled side-probe interval for front-end comparisons')
     ap.add_argument('--gap-model', choices=['kinematic', 'sim'], default=None,
@@ -368,6 +368,8 @@ def parse(desc, cal):
         ap.error('--gap-model sim requires --front-end ekf')
     formal = cal and not (a.legacy_probes or a.corner_cal or a.edge_cal or a.odo != 'fixed' or not formal_gait)
     a.probe_model = 'toe' if formal else 'legacy'
+    if formal and not 0 < a.step <= x8.FRONT_SAFE:
+        ap.error(f'formal forward steps must be positive and at most {x8.FRONT_SAFE:g} mm between front checks')
     if a.height is None:
         a.height = not formal
     if a.gap is None:
@@ -393,8 +395,11 @@ def run_lap(name, desc, cal):
     model = dict(calib.NO_PRIOR_MODEL) if toe_model else calib.apply_slope_model()
     gains = None if toe_model else calib.probe_gain()
     link = open_link(a)
-    if a.right_probe and hasattr(link, 'sim') and (
-            os.environ.get('SIM_PHYS_PROBE') != '1' or os.environ.get('SIM_FORCE_READOUT') != '1'):
+    ray_only_mujoco = hasattr(link, 'sim') and (
+        os.environ.get('SIM_PHYS_PROBE') != '1' or os.environ.get('SIM_FORCE_READOUT') != '1')
+    if a.right_probe is None:
+        a.right_probe = toe_model and not ray_only_mujoco
+    if a.right_probe and ray_only_mujoco:
         link.close()
         raise ValueError('--right-probe in MuJoCo requires physical probes and force readout')
     run = RunLog(name, link, a)

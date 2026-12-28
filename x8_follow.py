@@ -220,6 +220,8 @@ def front_gap(ext):
 
 
 class Follower:
+    front_check_needed = False
+
     def __init__(self, bot, a):
         self.bot, self.a = bot, a
         self.toe_contacts = getattr(bot, 'probe_model', 'legacy') == 'toe'
@@ -711,6 +713,8 @@ class Follower:
                 self.measured_gap = self.keep_gap(gap, tries=1)
                 if self.measured_gap is None:
                     return True
+        if self.front_check_needed:
+            return False          # a lateral recovery changed the pose; check the front again
         phi = math.degrees(math.atan(EKF_KP * (self.measured_gap - self.a.gap) / self.a.step))
         phi = min(EKF_PHI[1], max(EKF_PHI[0], phi))
         self.bot.drift_deg = phi
@@ -767,6 +771,8 @@ class Follower:
                     if self.hold_far_gap(observed):
                         return False
                     e = self.ekf
+        if self.front_check_needed:
+            return False
         phi = e.command(target, self.a.step)
         self.bot.drift_deg = phi
         walked = self.walk(self.a.step)
