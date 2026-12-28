@@ -162,9 +162,15 @@ LOOP_GYRO_TOL = 45.0    # deg: drift-corrected heading change since wall 1 withi
 CLOSE_FRAC_GYRO = 0.30  # closing corner within this fraction of the perimeter, when the gyro test passed
 
 
+class ProbeRecoveryStop(Exception):
+    """The controller exhausted the measured clearance for a lateral approach."""
+
 class LoopFollower(x8.Follower):
+    short_probes = False
+
     def __init__(self, bot, a):
         super().__init__(bot, a)
+        self.short_probes = getattr(a, 'short_probes', False)
         self.pose = [0.0, 0.0]           # dead-reckoned body centre, mm, gyro frame
         self.walls = []                  # dict(yaw, pts, height, ...) of every wall followed
         self.pending = []                # contacts that belong to the NEXT wall (front / sweep)
@@ -179,6 +185,8 @@ class LoopFollower(x8.Follower):
         self._ignore_left = False        # this wall's ahead-left wall is a steep corner: wait for a straight hit
         self._shallow_retry_at = 0
         self._turn_retries = 0
+        self._recovery_count = 0
+        self._recovered_at = -1
         self._right_probe_at = 1
         self._drift_wall = None
         self._wall_rates = {}
@@ -202,7 +210,7 @@ class LoopFollower(x8.Follower):
                 w = orig(*args, **kw)
                 if w is None:
                     return None
-                if min(w['gap_a'], w['gap_p']) <= AP_TOUCH and k < 2 \
+                if kw.get('max_mm') is None and min(w['gap_a'], w['gap_p']) <= AP_TOUCH and k < 2 \
                         and max(w['gap_a'], w['gap_p']) + AP_BACKOFF <= AP_FAR_OK:
                     self.log(ev='ap_reject', why='touching', angle=round(w['deg'], 1),
                              gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
@@ -291,15 +299,95 @@ class LoopFollower(x8.Follower):
         return self.walls[-1]
 
     def new_wall_record(self):
+        self._recovery_count = 0
+        self._small_heading_checks = []
         self.walls.append(dict(n=len(self.walls), yaw=None, pts=[point[:3] for point in self.pending], height=None,
                                pose_start=[round(v) for v in self.pose]))
         self.pending = []
 
-    def side(self):
-        r = super().side()
+    def side(self, max_mm=None):
+        r = super().side(max_mm)
         if r['contact'] and self.walls:
             self._point(0.0, r['gap'], 'L')
         return r
+
+    def _stop_probe_recovery(self, reason):
+        self.log(ev='lap_stop', reason=reason)
+        raise ProbeRecoveryStop(reason)
+
+    def recover_side_contact(self, gap):
+        # Budget starts at the last measured distance on the same wall. A
+        # limited miss supplies no distance and cannot increase that budget.
+        target = self.a.gap
+        tolerance = self.a.gap_tol
+        self._recovery_count += 1
+        if self._recovery_count > 2:
+            self._stop_probe_recovery('repeated_side_recoil')
+        for stage in range(2):
+            budget = gap - (target - tolerance)
+            for attempt in range(2):
+                request = gap - target if attempt == 0 else budget
+                move = min(x8.STRAFE_MAX, budget, request)
+                if move < 1.0:
+                    break
+                self.strafe(move)
+                budget -= move
+                reading = self.side(max_mm=target + tolerance)
+                self.log(ev='short_recovery', stage=stage + 1, attempt=attempt + 1, command_mm=round(move, 1),
+                         gap=reading['gap'], remaining_mm=round(budget, 1))
+                if reading['contact']:
+                    if reading['gap'] < x8.EKF_BAND[0]:
+                        self._stop_probe_recovery('side_clearance_too_small')
+                    self._recovered_at = self.k
+                    return reading
+            # Renew the movement budget only on a measured improvement, with
+            # a shorter stroke than the contact that authorized the first move.
+            intermediate = min(target + 2 * tolerance, gap - tolerance)
+            if stage or intermediate <= target + tolerance:
+                break
+            witness = self.side(max_mm=intermediate)
+            if not witness['contact'] or gap - witness['gap'] < tolerance:
+                break
+            self.log(ev='side_progress', before=gap, after=witness['gap'])
+            if witness['gap'] <= target + tolerance:
+                if witness['gap'] < x8.EKF_BAND[0]:
+                    self._stop_probe_recovery('side_clearance_too_small')
+                self._recovered_at = self.k
+                return witness
+            gap = witness['gap']
+        self._stop_probe_recovery('short_side_contact_unconfirmed')
+
+    def tracking_side(self):
+        if not self.short_probes:
+            return super().tracking_side()
+        limit = self.a.gap + self.a.gap_tol
+        reading = self.side(max_mm=limit)
+        if reading['contact']:
+            # Only a subsequent, unassisted short contact clears the retry
+            # counter. Predicted forward distance cannot certify traction.
+            if self.k > self._recovered_at:
+                self._recovery_count = 0
+            return reading
+        # A short miss alone says nothing about a corner. One slow L stroke
+        # distinguishes a reachable face from a full-range miss.
+        reading = self.side(max_mm=95.0)
+        if reading['contact'] and reading['gap'] > limit:
+            reading = self.recover_side_contact(reading['gap'])
+            self.ekf_start(reading['gap'])
+        return reading
+
+    def _keep_gap(self, gap, tries=3):
+        if not self.short_probes or gap is None:
+            return super()._keep_gap(gap, tries)
+        if gap < self.a.gap - self.a.gap_tol:
+            move = max(-x8.STRAFE_MAX, gap - self.a.gap)
+            self.strafe(move)
+        elif gap <= self.a.gap + self.a.gap_tol:
+            return gap
+        # Some callers pass an A/P average after turning. Only a current
+        # middle-toe observation may authorize a sideways approach.
+        reading = self.tracking_side()
+        return reading['gap'] if reading['contact'] else None
 
     def _front_point(self, f):
         """Append a confirmed front contact to the next wall."""
@@ -377,10 +465,13 @@ class LoopFollower(x8.Follower):
         extra = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
         self.wall_yaw = self.bot.yaw() + (w['deg'] - extra)
         change = x9_close.wrap(self.wall_yaw - old_yaw) if old_yaw is not None else w['deg']
+        if self.short_probes and checking:
+            self.check_repeated_alignment(change)
         if self.ekf is not None:
             self.ekf.x[1] -= change              # the 'slip' was this much heading error
             if abs(change) <= 4.0:               # heading was right: the slip is real (X8 wall A ~32)
-                self._n_check = self.ekf.steering_neutral(self.a.step) + EKF_CHECK_OK
+                slip = abs(self.ekf.n) if self.short_probes else self.ekf.steering_neutral(self.a.step)
+                self._n_check = slip + EKF_CHECK_OK
             self.bot.drift_deg = self.ekf.steering_neutral(self.a.step)
         if abs(change) > 2.0:
             if self.walls:
@@ -455,7 +546,24 @@ class LoopFollower(x8.Follower):
         if self._heading_check or (self.toe_contacts and self.wall_yaw is not None and self.cur['yaw'] is not None):
             self._heading_check = False
             return self.heading_align()
-        res = super().align()
+        if self.short_probes and self.k == 1:
+            reading = self.tracking_side()
+            if not reading['contact']:
+                self._stop_probe_recovery('start_wall_out_of_reach')
+            w = self.bot.wall_angle(max_mm=x8.EKF_BAND[1])
+            if w is None:
+                self._stop_probe_recovery('start_heading_unconfirmed')
+            turned = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
+            self.wall_yaw = self.bot.yaw() + w['deg'] - turned
+            self.need_align = False
+            measured = self.tracking_side()
+            if not measured['contact']:
+                self._stop_probe_recovery('start_contact_lost')
+            self.ekf_start(measured['gap'])
+            self.log(ev='align', angle=round(w['deg'], 1), turned=round(turned, 1), gap=measured['gap'])
+            res = w['deg'] - turned
+        else:
+            res = super().align()
         if res is not None and self.walls and self.cur['yaw'] is None:
             self.cur['yaw'] = self.wall_yaw
             if self.cur['pts']:
@@ -492,6 +600,9 @@ class LoopFollower(x8.Follower):
             self._drift_sample = self.raw_wall_direction(self.wall_yaw)
             self._wall_observations = [self._drift_sample]
             self._next_drift_sample = minute + 1.5
+        if self.short_probes and (self._recovery_count or self.last_gap is None or
+                                    self.last_gap > self.a.gap + self.a.gap_tol):
+            return
         if minute < self._next_drift_sample or self.dist < 80:
             return
         self._next_drift_sample = minute + 2.5
@@ -545,6 +656,17 @@ class LoopFollower(x8.Follower):
                     self._turn_in_steps(x9_close.wrap(old - self.bot.yaw()))
         return super().increasing_gap(observed, predicted)
 
+    def check_repeated_alignment(self, change):
+        # Repeated A/P checks that call for almost no turn cannot resolve
+        # tangential slip. Command odometry alone cannot clear this watchdog.
+        recent = self._small_heading_checks
+        if abs(change) > TURN_OK or (recent and self.k - recent[-1] > 3):
+            recent.clear()
+        if abs(change) <= TURN_OK:
+            recent.append(self.k)
+            if len(recent) >= 3:
+                self._stop_probe_recovery('repeated_alignment_without_heading_error')
+
     def hold_far_gap(self, observed):
         if not self.toe_contacts or observed <= x8.EKF_BAND[1]:
             return False
@@ -578,6 +700,8 @@ class LoopFollower(x8.Follower):
             saturated = phi <= x8.EKF_PHI[0] + 0.05 or phi >= x8.EKF_PHI[1] - 0.05
             self._sat = self._sat + 1 if saturated else 0
         slip = abs(self.ekf.n)
+        if self.short_probes and self._recovery_count:
+            return False
         if not self.need_align and (slip > self._n_check or self._sat >= EKF_SAT_WALKS):
             self.log(ev='heading_check', n=round(self.ekf.n, 1), sat=self._sat)
             self.need_align = True

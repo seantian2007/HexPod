@@ -25,7 +25,7 @@ from walk_test import get_ready, GAITS
 RATE = 20                  # Hz stick updates (the ESP32 stops after 300 ms without one)
 V_MAX = 0.38 * 150         # mm/s, tripod at a full stick (command.cpp)
 W_MAX = min(0.15 * 150, 21.0)   # deg/s, tripod at a full stick
-from utils.contact_geometry import TOE_L2, reported_point
+from utils.contact_geometry import CONTACT_SIGMA, TOE_L2, reported_point
 
 ODO_SCALE = 1.0  # Dec 15 no-prior (Sean): no calibration before a run; was 0.955
 ODO_SCALE_X3 = 0.955       # real / commanded distance. x3_odo 2026-11-28, rubber toes: 10 x walk(50)
@@ -702,7 +702,7 @@ class Robot:
             return dict(state='end', past=past, r=r)
         return dict(state='none', past=None, r=r)
 
-    def wall_angle(self, gap_guess=None):
+    def wall_angle(self, gap_guess=None, max_mm=None):
         """Angle to the left wall without walking: L2 probes PROBE_DX forward (A) and backward (P).
         Returns dict(deg, gap_a, gap_p) with deg > 0 = nose turned away from the wall
         (the front probe is farther), or None if either probe found no wall.
@@ -712,7 +712,11 @@ class Robot:
         the wall. So A/P now always go out SLOWLY (gap_guess is ignored), a contact closer than
         the toe can be (gap < -5) is probed again, and an angle over AP_CHECK_DEG is measured a
         second time (a third if the two disagree, then the median)."""
+        # A limited A/P is used at the known start wall only. Never use a
+        # provisional angle or chain further probes after a limited miss.
         def one(side):
+            if max_mm is not None:
+                return self.probe(side, max_mm=max_mm)
             r = self.probe(side)
             if r['contact'] and r['gap'] < -5.0:          # touched "inside" the wall line: spike
                 r = self.probe(side)
@@ -730,6 +734,15 @@ class Robot:
         w = measure()
         if w is None or abs(w['deg']) <= AP_CHECK_DEG:
             return w
+        if max_mm is not None:
+            # A-P-A brackets the posterior touch. Translation appears as
+            # disagreement between the two A readings; discard that angle.
+            a = one('A')
+            if not a['contact'] or abs(a['gap'] - w['gap_a']) > CONTACT_SIGMA:
+                return None
+            ga = (w['gap_a'] + a['gap']) / 2
+            return dict(deg=math.degrees(math.atan2(ga - w['gap_p'], 2 * PROBE_DX)) - ANGLE_ZERO,
+                        gap_a=ga, gap_p=w['gap_p'])
         tries = [w]
         w2 = measure()
         if w2 is None:

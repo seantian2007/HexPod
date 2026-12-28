@@ -305,6 +305,8 @@ def parse(desc, cal):
                     help='optional control-pass limit (0 disables); a successful run ends at loop closure')
     ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
                     help='direct side-gap feedback or online GapEKF')
+    ap.add_argument('--short-probes', action='store_true',
+                    help='formal EKF: acquire a short side contact before alignment and after lateral drift')
     ap.add_argument('--right-probe', action='store_true',
                     help='enable the R1 forward probe (requires H-capable firmware on hardware)')
     ap.add_argument('--fixed-side-rate', action='store_true',
@@ -357,19 +359,24 @@ def parse(desc, cal):
         ap.add_argument('--no-backend', action='store_true', help='skip the offline back end at the end')
     add_link_args(ap)
     a = ap.parse_args()
+    formal_gait = a.gait == 'ripple' or (a.short_probes and a.gait == 'tripod')
     if a.gap_model is None:
-        a.gap_model = 'sim' if a.front_end == 'ekf' and cal and a.gait == 'ripple' and a.odo == 'fixed' else 'kinematic'
-    if a.gap_model == 'sim' and (a.gait != 'ripple' or a.odo != 'fixed'):
-        ap.error('--gap-model sim requires ripple gait and fixed odometry')
+        a.gap_model = 'sim' if a.front_end == 'ekf' and cal and formal_gait and a.odo == 'fixed' else 'kinematic'
+    if a.gap_model == 'sim' and (not formal_gait or a.odo != 'fixed'):
+        ap.error('--gap-model sim requires fixed odometry and ripple, or tripod with --short-probes')
     if a.front_end == 'direct' and a.gap_model == 'sim':
         ap.error('--gap-model sim requires --front-end ekf')
-    formal = cal and not (a.legacy_probes or a.corner_cal or a.edge_cal or a.odo != 'fixed' or a.gait != 'ripple')
+    formal = cal and not (a.legacy_probes or a.corner_cal or a.edge_cal or a.odo != 'fixed' or not formal_gait)
     a.probe_model = 'toe' if formal else 'legacy'
     if a.height is None:
         a.height = not formal
     if a.gap is None:
         # Command-space clearance. Leave room for servo deflection and the sweep's 70 mm reach.
         a.gap = 40.0 if formal else 25.0
+    if a.short_probes and (not formal or a.gap_model != 'sim' or a.front_end != 'ekf' or
+                           not (0 < a.gap_tol < a.gap and a.gap + a.gap_tol <= x8.EKF_BAND[1])):
+        ap.error('--short-probes requires formal toe EKF with simulation odometry, positive gap tolerance smaller than the target, '
+                 'and gap + tolerance <= 55 mm')
     a.ctrl = a.front_end
     if not cal:
         a.cal_n, a.cal_step, a.no_backend = 0, 0.0, True
@@ -413,6 +420,8 @@ def run_lap(name, desc, cal):
             run.add_config(yaw_reference=dict(rate_dpm=rate, frame0=frame0))
         run.ev('start')
         fol.run()
+    except x9_loop.ProbeRecoveryStop as e:
+        print(f'Wall tracking stopped: {e}. See the lap_stop event in the run log.')
     except (TimeoutError, RuntimeError, ConnectionError) as e:
         print(f'\n{e}')
         if isinstance(e, NoMotion):

@@ -333,16 +333,21 @@ class Follower:
             bx, by = L1_X + fwd, L1_Y + max(0.0, f['ext'] - fwd - G_LEFT_OFFSET)
         return dict(f, left=True, bx=bx, by=by)
 
-    def side(self):
+    def side(self, max_mm=None):
         """Side probe, fast until SIDE_MARGIN short of where the last gap says the wall is."""
         kw = {}
         if self.last_gap is not None:
             expected = self.last_gap if self.toe_contacts else ext_for(self.last_gap)
             kw = dict(v_fast=FAST_V, slow_from=expected - SIDE_MARGIN)
+        if max_mm is not None:
+            kw = dict(max_mm=max_mm)  # slow throughout the bounded measurement
         r = self.bot.probe('L', **kw)
         self.prev_gap = self.last_gap
         self.last_gap = r['gap'] if r['contact'] else None
         return r
+
+    def tracking_side(self):
+        return self.side()
 
     def ekf_start(self, gap):
         """--ctrl ekf: a freshly measured gap (after an align, a corner or a strafe). On a new wall the
@@ -730,7 +735,7 @@ class Follower:
         if e is None or self.k % self.a.side_every == 0 or (not getattr(self.a, 'fixed_side_rate', False) and abs(e.g - target) > EKF_FAST_ERR):
             if e is not None:
                 self.last_gap = e.g                # the fast part of the probe goes to the prediction
-            s = self.side()
+            s = self.tracking_side()
             if e is None:                          # gap unknown (a keep_gap lost it): start here
                 if not s['contact']:
                     self.log(ev='side_miss', prev=None)
