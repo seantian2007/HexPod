@@ -54,6 +54,8 @@ SIDE_Y = 260.4          # mm: a side gap g means the wall is SIDE_Y + g left of 
 L1_Y = 130.2            # mm: L1's toe (the front probe) is this far left of the centre
 AP_STEP = 25.0          # deg: extra turn when A/P and the L fallback both miss
 AP_TRIES = 4
+SIDE_CONFIRM_MARGIN = 2.0  # mm beyond the tracking band for firmware contact debounce at 20 mm/s
+SIDE_PROGRESS_MM = 2.0     # two consecutive verified changes below this gain indicate a stall
 LP_DX = PROBE_DX        # L (x = 0) and A or P (x = +-60) are this far apart
 LOOP_TOL = 45.0         # deg: |sum of turns| within 360 +- this counts as one full turn
 ENTER_BLIND = 230.0     # mm walked after a convex turn before side-probing for the new wall (it starts ~285 ahead)
@@ -316,65 +318,85 @@ class LoopFollower(x8.Follower):
         raise ProbeRecoveryStop(reason)
 
     def recover_side_contact(self, gap):
-        # Budget starts at the last measured distance on the same wall. A
-        # limited miss supplies no distance and cannot increase that budget.
-        target = self.a.gap
-        tolerance = self.a.gap_tol
+        """Approach a face observed by the middle toe and verify the net gain after recoil."""
+        target, tol = self.a.gap, self.a.gap_tol
+        aim = target - tol / 2
+        near = target + 0.75 * tol   # accept a verified contact clear of the tracking endpoint
+        clearance = max(x8.EKF_BAND[0], target - 2 * tol)
+        ratio = self.motion_table['strafe_left']['ratio']
         self._recovery_count += 1
         if self._recovery_count > 2:
             self._stop_probe_recovery('repeated_side_recoil')
-        for stage in range(2):
-            budget = gap - (target - tolerance)
-            for attempt in range(2):
-                request = gap - target if attempt == 0 else budget
-                move = min(x8.STRAFE_MAX, budget, request)
-                if move < 1.0:
-                    break
-                self.strafe(move)
-                budget -= move
-                reading = self.side(max_mm=target + tolerance)
-                self.log(ev='short_recovery', stage=stage + 1, attempt=attempt + 1, command_mm=round(move, 1),
-                         gap=reading['gap'], remaining_mm=round(budget, 1))
-                if reading['contact']:
-                    if reading['gap'] < x8.EKF_BAND[0]:
-                        self._stop_probe_recovery('side_clearance_too_small')
-                    self._recovered_at = self.k
-                    return reading
-            # Renew the movement budget only on a measured improvement, with
-            # a shorter stroke than the contact that authorized the first move.
-            intermediate = min(target + 2 * tolerance, gap - tolerance)
-            if stage or intermediate <= target + tolerance:
+        weak_gain = False
+        diagnostic_used = False
+        for attempt in range(1, 4):
+            # On a grippy floor the full command could move the body. Preserve
+            # clearance even in that case and split a large approach into pulses.
+            move = min((gap - aim) / ratio, 1.5 * x8.STRAFE_MAX, gap - clearance)
+            if move < 1:
                 break
-            witness = self.side(max_mm=intermediate)
-            if not witness['contact'] or gap - witness['gap'] < tolerance:
+            predicted = self.strafe(move)
+            # One slow stroke can verify either a near contact or partial progress.
+            # A miss grants no movement budget. Keep the last confirmed reach as
+            # the limit apart from the small debounce margin.
+            reach = min(95.0, math.ceil(gap + SIDE_CONFIRM_MARGIN))
+            reading = self.side(max_mm=reach)
+            if not reading['contact'] and reach < 95 and not diagnostic_used:
+                # Recoil can take the toe outside the last observed range.
+                # One stationary full stroke distinguishes that from losing
+                # the face, without granting another blind move.
+                diagnostic_used = True
+                self.log(ev='side_recovery_witness', missed_limit_mm=reach)
+                reach = 95.0
+                reading = self.side(max_mm=reach)
+            after = reading['gap']
+            self.log(ev='short_recovery', attempt=attempt, command_mm=round(move, 1),
+                     predicted_mm=round(predicted, 1), before_mm=round(gap, 1),
+                     max_mm=reach, gap=after)
+            if not reading['contact']:
                 break
-            self.log(ev='side_progress', before=gap, after=witness['gap'])
-            if witness['gap'] <= target + tolerance:
-                if witness['gap'] < x8.EKF_BAND[0]:
-                    self._stop_probe_recovery('side_clearance_too_small')
+            if after < x8.EKF_BAND[0]:
+                self._stop_probe_recovery('side_clearance_too_small')
+            if after <= near:
                 self._recovered_at = self.k
-                return witness
-            gap = witness['gap']
+                return reading
+            # One contact can push the body back enough to hide a useful
+            # strafe. Only a new measured clearance can authorize the retry.
+            weak = gap - after < SIDE_PROGRESS_MM
+            if weak and weak_gain:
+                break
+            weak_gain, gap = weak, after
         self._stop_probe_recovery('short_side_contact_unconfirmed')
+
+    def _side_needs_approach(self, gap):
+        # A contact in the last millimetre of the tracking band leaves little
+        # room for recoil before the next step. Recenter before that next probe.
+        margin = min(1.0, self.a.gap_tol / 4)
+        return gap >= self.a.gap + self.a.gap_tol - margin
 
     def tracking_side(self):
         if not self.short_probes:
             return super().tracking_side()
         limit = self.a.gap + self.a.gap_tol
-        reading = self.side(max_mm=limit)
+        reading = self.side(max_mm=math.ceil(limit + SIDE_CONFIRM_MARGIN))
+        short_hit = reading['contact']
+        if not short_hit:
+            # Confirm a possible wall end once over the full stroke.
+            reading = self.side(max_mm=95.0)
         if reading['contact']:
-            # Only a subsequent, unassisted short contact clears the retry
-            # counter. Predicted forward distance cannot certify traction.
-            if self.k > self._recovered_at:
+            if self._side_needs_approach(reading['gap']):
+                reading = dict(self.recover_side_contact(reading['gap']), after_strafe=True)
+            elif short_hit and self.k > self._recovered_at:
                 self._recovery_count = 0
-            return reading
-        # A short miss alone says nothing about a corner. One slow L stroke
-        # distinguishes a reachable face from a full-range miss.
-        reading = self.side(max_mm=95.0)
-        if reading['contact'] and reading['gap'] > limit:
-            reading = self.recover_side_contact(reading['gap'])
-            self.ekf_start(reading['gap'])
         return reading
+
+    def _keep_side_reading(self, reading, fallback=None):
+        """Use a fresh L contact directly. A/P alone cannot authorize an approach."""
+        if self.short_probes and reading['contact'] and self._side_needs_approach(reading['gap']):
+            gap = self.recover_side_contact(reading['gap'])['gap']
+            self.ekf_start(gap)
+            return gap
+        return self.keep_gap(reading['gap'] if reading['contact'] else fallback)
 
     def _keep_gap(self, gap, tries=3):
         if not self.short_probes or gap is None:
@@ -484,7 +506,7 @@ class LoopFollower(x8.Follower):
         self.log(ev='heading_checked', angle=round(w['deg'], 1), change=round(change, 1),
                  n=round(self.ekf.n, 1) if self.ekf is not None else None, next_check=round(self._n_check, 1))
         r = self.side()
-        self.keep_gap(r['gap'] if r['contact'] else w['gap'])
+        self._keep_side_reading(r, w['gap'])
         return 0.0
 
     def confirm_side_transition(self, yaw_old, candidate):
@@ -848,7 +870,7 @@ class LoopFollower(x8.Follower):
         print(f'  ==> {kind.upper()} corner {len(self.corners)}: {corner:+.1f} deg, sum {total:+.1f}'
               + (f', at ({pos[0]/10:.0f}, {pos[1]/10:.0f}) cm' if pos else ''))
         r = self.side()
-        self.keep_gap(r['gap'] if r['contact'] else w['gap'])
+        self._keep_side_reading(r, w['gap'])
         if self.settled_lp:
             self.refine_angle()
         if self.toe_contacts and hasattr(self.bot, 'yaw_reference_frame'):
@@ -995,7 +1017,7 @@ class LoopFollower(x8.Follower):
                 if r['contact']:
                     self.log(ev='new_wall_seek', moved=round(moved), gap=round(r['gap'], 1))
                     self.last_gap = None
-                    return self.keep_gap(r['gap']) is None
+                    return self._keep_side_reading(r) is None
             self.log(ev='new_wall_seek', moved=round(moved), gap=None)
             return True
         return super().wall_ended(last)
@@ -1196,7 +1218,7 @@ class LoopFollower(x8.Follower):
         print(f'  wall {self.cur["n"]} height: {txt}')
         self.last_gap = None                    # the high probes slide the body: measure again
         r = self.side()
-        self.keep_gap(r['gap'] if r['contact'] else None)
+        self._keep_side_reading(r)
 
     def concave(self, fgap, first=-TURN_STEP):
         yaw_old = self.wall_yaw
@@ -1739,7 +1761,7 @@ class LoopFollower(x8.Follower):
                 if r['contact']:
                     self.log(ev='end_unconfirmed_wall', moved=round(moved), gap=round(r['gap'], 1))
                     self.last_gap = None
-                    self.keep_gap(r['gap'])
+                    self._keep_side_reading(r)
                     self.need_align = True
                     return True
             self.log(ev='end_unconfirmed', moved=round(moved))

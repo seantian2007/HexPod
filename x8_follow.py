@@ -736,7 +736,9 @@ class Follower:
             if e is not None:
                 self.last_gap = e.g                # the fast part of the probe goes to the prediction
             s = self.tracking_side()
-            if e is None:                          # gap unknown (a keep_gap lost it): start here
+            if e is None or s.get('after_strafe'):
+                # A lateral correction changes the pose. Use its final contact
+                # once as the new gap, including when starting a fresh filter.
                 if not s['contact']:
                     self.log(ev='side_miss', prev=None)
                     return self.wall_ended(None)
