@@ -85,6 +85,9 @@ class TestShortProbes(unittest.TestCase):
         wall.gap = 72
         with self.assertRaisesRegex(ProbeRecoveryStop, 'repeated_side_recoil'):
             o.tracking_side()
+        self.assertEqual(o.events[-1]['previous_recoveries'], 2)
+        self.assertEqual(o.events[-1]['last_recovery_pass'], 2)
+        self.assertEqual(o.events[-1]['gap_mm'], 72)
         wall.gap = 40
         o.k = 3
         o.tracking_side()

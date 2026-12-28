@@ -117,7 +117,7 @@ class ExpFollower(x9_loop.LoopFollower):
         finally:
             del self.rlog.ctx['drift_observation']
 
-    def concave(self, fgap):
+    def concave(self, fgap, *, front_hint=None):
         first = -x9_loop.TURN_STEP
         if getattr(self.a, 'end_ap', True):
             # Dec 13 sim: lateral slip (10-15 % per walk) leaves a wall's ANGLE to its A/P readings; the settle
@@ -134,7 +134,7 @@ class ExpFollower(x9_loop.LoopFollower):
             self.scales.setdefault(self.widx, {})['end'] = res
             if res['last_gap'] is not None:
                 fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
-        return super().concave(fgap, first=first)
+        return super().concave(fgap, first=first, front_hint=front_hint)
 
     def settle(self, kind, yaw_old, w=None):
         shallow, self._shallow = self._shallow, False

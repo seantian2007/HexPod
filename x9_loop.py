@@ -45,7 +45,7 @@ import x8_follow as x8
 from utils.esp_link import add_link_args, open_link
 from utils.motion_model import sim_move
 from utils.wall_winding import WallWinding
-from utils.contact_geometry import TOE_L2
+from utils.contact_geometry import CONTACT_SIGMA, TOE_L2
 from utils.robot import PROBE_DX, Robot
 import x9_close
 
@@ -123,6 +123,7 @@ TURN_ITERS = 11       # Dec 14: +2 for the turn back to the best reading
 TURN_LINE_CORNER = 60.0  # deg: the L check (A and P on one wall) only for corners under this
 TURN_OK = 4.0           # deg: the stepped turn stops when the A/P is this close to parallel ...
 TURN_LINE = 6.0         # mm: ... and an L probe (x = 0) lies on the A-P line within this: A and P on ONE wall.
+TURN_REPEAT_L_TOL = 2 * math.sqrt(1.5) * CONTACT_SIGMA  # 2 nominal SDs of L - (A + P)/2
                         # Sim Dec 13: after the first 30 deg step at a 45 deg corner A touched the new wall and
                         # P the old one, reading -7 deg (looked parallel) -> corner 36 instead of 45.
 TURN_MIXED_STEP = 10.0  # deg further right when A and P were on two walls (still under-turned)
@@ -314,8 +315,8 @@ class LoopFollower(x8.Follower):
             self._point(0.0, r['gap'], 'L')
         return r
 
-    def _stop_probe_recovery(self, reason):
-        self.log(ev='lap_stop', reason=reason)
+    def _stop_probe_recovery(self, reason, **details):
+        self.log(ev='lap_stop', reason=reason, **details)
         raise ProbeRecoveryStop(reason)
 
     def recover_side_contact(self, gap):
@@ -325,9 +326,10 @@ class LoopFollower(x8.Follower):
         near = target + 0.75 * tol   # accept a verified contact clear of the tracking endpoint
         clearance = max(x8.EKF_BAND[0], target - 2 * tol)
         ratio = self.motion_table['strafe_left']['ratio']
+        if self._recovery_count >= 2:
+            self._stop_probe_recovery('repeated_side_recoil', previous_recoveries=self._recovery_count,
+                                      gap_mm=round(gap, 1), last_recovery_pass=self._recovered_at)
         self._recovery_count += 1
-        if self._recovery_count > 2:
-            self._stop_probe_recovery('repeated_side_recoil')
         weak_gain = False
         diagnostic_used = False
         for attempt in range(1, 4):
@@ -1249,7 +1251,7 @@ class LoopFollower(x8.Follower):
         r = self.side()
         self._keep_side_reading(r)
 
-    def concave(self, fgap, first=-TURN_STEP):
+    def concave(self, fgap, first=-TURN_STEP, *, front_hint=None):
         yaw_old = self.wall_yaw
         front = x8.L1_X + fgap
         back = self.a.turn_room - front
@@ -1261,7 +1263,8 @@ class LoopFollower(x8.Follower):
         self.new_heading()
         if self.toe_contacts and self._turn_retries:
             first = max(first, -SHALLOW_SINGLE_START)
-        w = self.stepped_turn(yaw_old, first=first, max_turn=155.0 if self.toe_contacts else TURN_MAX)
+        w = self.stepped_turn(yaw_old, first=first, max_turn=155.0 if self.toe_contacts else TURN_MAX,
+                              front_hint=front_hint)
         if not self.toe_contacts:
             return self.settle('concave', yaw_old, w)
         if w is not None:
@@ -1285,7 +1288,7 @@ class LoopFollower(x8.Follower):
         self.log(ev='corner_recovery', attempt=self._turn_retries)
         return True
 
-    def stepped_turn(self, yaw_old, first, max_turn=TURN_MAX, expected=None):
+    def stepped_turn(self, yaw_old, first, max_turn=TURN_MAX, expected=None, *, front_hint=None):
         """Concave corner turn (Dec 13): turn `first`, then A/P after every step of at most TURN_STEP.
         A reading that still matches the OLD wall (corner under CORNER_RANGE[0]) or a miss -> one more
         step right; a reading of the new wall -> turn by it (at most TURN_STEP) until parallel (A/P within
@@ -1304,15 +1307,20 @@ class LoopFollower(x8.Follower):
         seeked = 0.0                             # mm strafed toward the new wall after A/P misses
         line_seeked = False
         toe_contacts = getattr(self, 'toe_contacts', False)
+        # Only a confirmed straight-ahead toe recorded before this turn can
+        # corroborate the outgoing side line. An isolated guard hit has no point.
+        lateral_heading = None
         for i in range(TURN_ITERS + 3):
+            prior_heading, lateral_heading = lateral_heading, None
             if step:
                 cur = x9_close.wrap(self.bot.yaw() - yaw_old)
-                if step < 0.0 and (blind or expected is not None) and abs(cur + step) > max_turn:
-                    if not toe_contacts or max_turn <= TURN_MAX or expected is not None:
+                if toe_contacts and abs(cur + step) > max_turn:
+                    remaining = math.copysign(max_turn, cur + step) - cur
+                    if remaining * step <= 0 or abs(remaining) < 2.0:
                         break
-                    step = -max_turn - cur
-                    if step >= -2.0:
-                        break
+                    step = math.copysign(min(abs(remaining), abs(step)), step)
+                elif step < 0.0 and (blind or expected is not None) and abs(cur + step) > max_turn:
+                    break
                 blind = False
                 self.bot.turn(step)
             turned = x9_close.wrap(self.bot.yaw() - yaw_old)
@@ -1383,11 +1391,29 @@ class LoopFollower(x8.Follower):
                 if off is not None and abs(off) <= TURN_LINE:
                     self._point(0.0, lp['gap'], 'L')
                     return dict(deg=w['deg'], gap=mid)
+                supported = False
+                if (toe_contacts and expected is None and front_hint and not w.get('provisional')
+                        and TURN_LINE_CORNER <= -corner <= max_turn and abs(w['deg']) <= TURN_OK
+                        and (off is None or abs(off) <= TURN_REPEAT_L_TOL)):
+                    _, front_error = self._trial_line(w, [front_hint])
+                    supported = front_error <= SHALLOW_LINE_MM
+                if prior_heading is not None and supported:
+                    change = abs(x9_close.wrap(yaw_old + corner - prior_heading))
+                    if change <= TURN_CONFIRM_DIR:
+                        self.log(ev='turn_line_repeat', corner=round(corner, 1), change=round(change, 1),
+                                 front_error_mm=round(front_error, 1), front_frame=front_hint[3]['probe_frame'])
+                        return dict(deg=w['deg'], gap=mid)
                 if toe_contacts and not line_seeked and min(w['gap_a'], w['gap_p']) > TURN_LINE_FAR:
                     del self.cur['pts'][n0:]
-                    self.strafe(TURN_LINE_SEEK)
+                    moved = self.strafe(TURN_LINE_SEEK)
+                    # The first stop needs a middle toe and a completed lateral
+                    # command. Compare only the next A/P; odometry alone cannot
+                    # establish the face or certify the physical displacement.
+                    if supported and off is not None and moved >= CONTACT_SIGMA:
+                        lateral_heading = yaw_old + corner
                     line_seeked = True
-                    self.log(ev='turn_line_seek', turned=round(turned, 1), distance=TURN_LINE_SEEK)
+                    self.log(ev='turn_line_seek', turned=round(turned, 1), distance=TURN_LINE_SEEK,
+                             predicted_mm=round(moved, 1))
                     step = 0.0
                     continue
                 if returned:
@@ -2039,7 +2065,9 @@ class LoopFollower(x8.Follower):
                 g = self.front_distance(f)
                 self.log(ev='front', side=f.get('side'), ext=f['ext'], gap=round(g, 1),
                          guard_only=bool(f.get('guard_only')))
-                if not self.concave(g):
+                hint = (self.pending[-1] if self.toe_contacts and f.get('probe_frame') is not None
+                        and not f.get('guard_only') else None)
+                if not self.concave(g, front_hint=hint):
                     return
                 continue
             res = self.direct_step() if self.a.ctrl == 'direct' else self.ekf_step()

@@ -58,8 +58,22 @@ def test_conflicting_right_contact_enters_corner_check_instead_of_walking():
     f.run()
     assert f.actions == [('G', x8.G_MAX), ('H', 80), ('H', 51.4), ('H', 80)]
     assert f.concave.call_args.args[0] == pytest.approx(36.4)
+    assert f.concave.call_args.kwargs['front_hint'] is None
     assert f.pending == []
     f.ekf_step.assert_not_called()
+
+
+def test_only_the_confirmed_front_frame_reaches_the_turn():
+    repeat = dict(stroke('G', 70.8), probe_frame=98920)
+    f = follower(stroke('G', 69.6), repeat, stroke('H'))
+    f.closed = f.need_align = False
+    f.new_wall_record = f.observe_wall_drift = Mock()
+    f.battery_low = f.no_progress = lambda: False
+    f.concave = Mock(return_value=False)
+    f.run()
+    hint = f.concave.call_args.kwargs['front_hint']
+    assert hint is f.pending[-1]
+    assert hint[3]['probe_frame'] == repeat['probe_frame']
 
 
 @pytest.mark.parametrize('right_series', [(36.4, None, 39.2), (27.6, 35.6), (12, 60, 58)])
