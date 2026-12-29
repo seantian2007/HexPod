@@ -291,6 +291,8 @@ class SimLink:
         if self.w.rng.random() < DROP:
             print(f'      SIM: probe {side} result line dropped', flush=True)
             return
+        if toe_model and not contact:
+            by = 'max_reach'
         x, y, z = point if point is not None else (math.nan,) * 3
         self._log(f'probe side={side} contact={int(contact)} ext={ext:.1f} '
                   f'x={x:.1f} y={y:.1f} z={z:.1f} base=600 peak=800 by={by}')

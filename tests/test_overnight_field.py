@@ -224,11 +224,12 @@ class OvernightFieldTest(unittest.TestCase):
             follower._apy.append('trial')
             return next(observations)
         follower.sample_side_line = observe
-        walked, blocked, accepted = follower.early_shallow_line(12, ['front1','front2'])
+        follower.probe_side_triplet = lambda: (follower.sample_side_line(), None)
+        walked, blocked, accepted, _ = follower.early_shallow_line(12, ['front1','front2'], 0)
         self.assertGreater(walked, 60)
         self.assertIsNone(blocked)
         self.assertIsNone(accepted)
         self.assertEqual(follower.cur['pts'], ['existing'])
         self.assertEqual(follower._apy, [])
         follower.sample_side_line = lambda: {'deg': 0, 'gap': 30}
-        self.assertEqual(follower.early_shallow_line(12, [1,2])[2]['gap'], 30)
+        self.assertEqual(follower.early_shallow_line(12, [1,2], 0)[2]['gap'], 30)

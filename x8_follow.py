@@ -309,7 +309,7 @@ class Follower:
                 hit_left = hit['ext'] > fwd + 1.0
                 separation = math.dist(hit['contact_point'][:2], repeat['contact_point'][:2])
                 if hit_left == repeat_left and separation <= G_REPEAT_TOL_MM:
-                    return repeat
+                    return dict(repeat, repeat_separation_mm=separation)
             self.log(ev='probe_conflict', side='G', reach=fwd, ext_first=first['ext'],
                      ext_repeat=repeat['ext'],
                      distance=round(math.dist(hits[-1]['contact_point'][:2], repeat['contact_point'][:2]), 1))

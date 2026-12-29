@@ -197,8 +197,13 @@ class LoopFollower(x8.Follower):
         self._inline_drift_probe = False
         if self.toe_contacts:
             original_probe = bot.probe
-            def observed_probe(side='L', *args, **kwargs):
-                hit = original_probe(side, *args, **kwargs)
+            def observed_probe(side='L', thresh_ma=150, max_mm=95, lift_mm=50, *args, **kwargs):
+                hit = original_probe(side, thresh_ma, max_mm, lift_mm, *args, **kwargs)
+                # The ESP32 clamps a normal L/A/P stroke to [10, 95] mm.
+                # High L probes can have a shorter, height-dependent IK limit.
+                if hit.get('by') == 'aborted' or (side in ('A', 'P', 'L') and lift_mm <= 60):
+                    reach = max(10, min(95, round(max_mm))) if side in ('A', 'P', 'L') else round(max_mm)
+                    self.check_turn_probe(hit, reach, side)
                 self._straight_chain.observe(self._wid, side, hit, bot.link.frame, self._inline_drift_probe)
                 return hit
             bot.probe = observed_probe
@@ -610,7 +615,13 @@ class LoopFollower(x8.Follower):
         n_points, n_angles = len(self.cur['pts']), len(self._apy)
         if checking:
             self._mark = n_points
-        w = self.wall_angle_any()
+        try:
+            w = self.wall_angle_any()
+        except ProbeRecoveryStop:
+            if checking:
+                self._take_settle_points()
+                del self._apy[n_angles:]
+            raise
         if checking:
             self._mark = None
         if w is None:
@@ -624,7 +635,7 @@ class LoopFollower(x8.Follower):
         if checking and abs(turn) >= HEADING_CORNER_DEG:
             del self.cur['pts'][n_points:]
             del self._apy[n_angles:]
-            if abs(turn) <= CORNER_RANGE[1] and self.confirm_side_transition(old_yaw, measured):
+            if abs(turn) <= CORNER_RANGE[1] and self.confirm_side_transition(old_yaw, measured, w):
                 return 0.0
             self._turn_in_steps(x9_close.wrap(old_yaw - self.bot.yaw()))
             self._heading_check = False
@@ -656,7 +667,7 @@ class LoopFollower(x8.Follower):
         self._keep_side_reading(r, w['gap'])
         return 0.0
 
-    def confirm_side_transition(self, yaw_old, candidate):
+    def confirm_side_transition(self, yaw_old, candidate, entry=None):
         """A heading recovery may have found the next wall rather than the old one."""
         self._trial_slip_count = len(self._n_walls)
         self.mark()
@@ -664,17 +675,36 @@ class LoopFollower(x8.Follower):
         self.wall_yaw = None
         self.new_heading()
         self._turn_in_steps(x9_close.wrap(candidate - self.bot.yaw()))
-        w = self.sample_side_line()
+        w, latest = self.probe_side_triplet()
+        outward = x9_close.wrap(candidate - yaw_old) > 0.0
+        advance = 0.0
         if w is None:
-            # Reposition only from a measured gap; a direction sample alone
-            # does not justify searching toward the wall.
             lp = self.bot.probe('L')
+            self.check_turn_probe(lp, 95.)
             if lp['contact']:
                 error = lp['gap'] - self.a.gap
                 self.strafe(max(-self.a.seek, min(self.a.seek, error)))
                 w = self.sample_side_line()
-        outward = x9_close.wrap(candidate - yaw_old) > 0.0
-        advance = 0.0
+            elif (not outward and self.short_probes and self.paired_front
+                    and entry is not None and 'gap_a' in entry and not entry.get('provisional')
+                    and latest is not None and not latest.get('provisional')
+                    and abs(x9_close.wrap(candidate - yaw_old)) <= SHALLOW_STEEP
+                    and self.consistent_far_pairs(candidate, entry, latest)):
+                self.log(ev='side_transition_recenter', first_min=round(min(entry['gap_a'], entry['gap_p']), 1),
+                         second_min=round(min(latest['gap_a'], latest['gap_p']), 1))
+                w = self.recheck_shallow_face(latest, previous=entry)
+                if w is not None and TURN_NEAR < w['gap'] <= self.a.gap + self.a.gap_tol:
+                    first_heading = self.bot.yaw() + w['deg']
+                    advance, front = self.walk_watching(SHALLOW_VERIFY_STEP)
+                    w = None
+                    if front is None and advance >= SHALLOW_VERIFY_STEP - 2:
+                        limit = math.ceil(self.a.gap + self.a.gap_tol + SIDE_CONFIRM_MARGIN)
+                        second, _ = self.probe_side_triplet(limit)
+                        if second is not None and abs(x9_close.wrap(
+                                self.bot.yaw() + second['deg'] - first_heading)) <= TURN_CONFIRM_DIR:
+                            w = second
+                else:
+                    w = None
         for check in range(3 if outward else 1):
             if w is not None:
                 turn = x9_close.wrap(self.bot.yaw() + w['deg'] - yaw_old)
@@ -698,17 +728,37 @@ class LoopFollower(x8.Follower):
         self.wall_yaw = yaw_old
         return False
 
-    def sample_side_line(self):
-        n_points = len(self.cur['pts'])
-        w = self.bot.wall_angle(None)
+    def consistent_far_pairs(self, target, first, second):
+        """Two stationary A/P batches must agree on the parallel, far face."""
+        normal_clearance = self.a.gap + self.a.gap_tol
+        return (max(abs(first['deg']), abs(second['deg'])) <= TURN_OK
+                and abs(x9_close.wrap(self.bot.yaw() + second['deg'] - target)) <= TURN_CONFIRM_DIR
+                and all(min(first[k], second[k]) > normal_clearance
+                        and abs(first[k] - second[k]) <= CONTACT_SIGMA for k in ('gap_a', 'gap_p')))
+
+    def probe_side_triplet(self, limit=None):
+        """Return the verified line, or a complete A/P pair whose center missed."""
+        n_points, n_angles = len(self.cur['pts']), len(self._apy)
+        w = self.bot.wall_angle(None) if limit is None else self.bot.wall_angle(max_mm=limit)
+        missing_center = None
         if w is not None:
-            lp = self.bot.probe('L')
+            lp = self.bot.probe('L') if limit is None else self.bot.probe('L', max_mm=limit)
+            if self.toe_contacts:
+                self.check_turn_probe(lp, 95 if limit is None else round(limit))
             gap = (w['gap_a'] + w['gap_p']) / 2
-            if lp['contact'] and min(w['gap_a'], w['gap_p'], lp['gap']) > AP_TOUCH and abs(lp['gap'] - gap) <= TURN_LINE:
-                self._point(0.0, lp['gap'], 'L')
-                return dict(deg=w['deg'], gap=gap)
+            min_gap = TURN_NEAR if limit is not None else AP_TOUCH
+            if not w.get('provisional') and min(w['gap_a'], w['gap_p']) > min_gap:
+                if lp['contact'] and lp['gap'] > min_gap and abs(lp['gap'] - gap) <= TURN_LINE:
+                    self._point(0.0, lp['gap'], 'L')
+                    return dict(deg=w['deg'], gap=gap), None
+                if not lp['contact'] and lp.get('by') == 'max_reach':
+                    missing_center = w
         del self.cur['pts'][n_points:]
-        return None
+        del self._apy[n_angles:]
+        return None, missing_center
+
+    def sample_side_line(self):
+        return self.probe_side_triplet()[0]
 
     def start_wall_angle(self):
         w = self.bot.wall_angle(max_mm=x8.EKF_BAND[1])
@@ -915,7 +965,7 @@ class LoopFollower(x8.Follower):
             w = self.bot.wall_angle(None)
             if w is not None:
                 self.log(ev='settle_ap', angle=round(w['deg'], 1), gap_a=round(w['gap_a'], 1), gap_p=round(w['gap_p'], 1))
-                return dict(deg=w['deg'], gap=(w['gap_a'] + w['gap_p']) / 2)
+                return dict(w, gap=(w['gap_a'] + w['gap_p']) / 2)
             a_hit, p_hit = self.bot.last_ap
             gap_a, gap_p = self.bot.last_ap_gaps
             lp = self.bot.probe('L')
@@ -1485,6 +1535,62 @@ class LoopFollower(x8.Follower):
                  front_error_mm=round(front_error, 1))
         return dict(deg=latest, gap=lp['gap'])
 
+    def recheck_shallow_face(self, w, *, previous=None):
+        """Reacquire a parallel shallow face when its first middle stroke missed."""
+        heading = self.bot.yaw() + w['deg']
+        near_gap = min(w['gap_a'], w['gap_p'])
+        if previous is not None:
+            near_gap = min(near_gap, previous['gap_a'], previous['gap_p'])
+        if near_gap > self.a.gap + self.a.gap_tol:
+            # Reserve tracking clearance even if the full command is realized.
+            # The earlier two hits authorize just this one lateral adjustment.
+            clearance = max(TURN_NEAR + CONTACT_SIGMA, self.a.gap - self.a.gap_tol)
+            command = min(1.5 * x8.STRAFE_MAX, near_gap - clearance)
+            moved = self.strafe(command)
+            self.log(ev='turn_face_recenter', command_mm=round(command, 1), predicted_mm=round(moved, 1))
+        mid = (w['gap_a'] + w['gap_p']) / 2
+        reach = min(95, math.ceil(mid + CONTACT_SIGMA))
+        # A lower middle stroke samples the same wall at a different height.
+        # A miss, even at full extension, supplies no further movement budget.
+        center = self.bot.probe('L', lift_mm=x8.FRONT_LIFT, max_mm=reach)
+        self.check_turn_probe(center, reach)
+        if not center['contact'] or center['gap'] <= TURN_NEAR:
+            return None
+        spread = PROBE_DX * math.tan(math.radians(TURN_OK))
+        reach = min(95, math.ceil(center['gap'] + spread + CONTACT_SIGMA))
+        line = self.bot.wall_angle(max_mm=reach)
+        if line is None or line.get('provisional') or min(line['gap_a'], line['gap_p']) <= TURN_NEAR:
+            return None
+        change = x9_close.wrap(self.bot.yaw() + line['deg'] - heading)
+        if abs(change) > TURN_CONFIRM_DIR or abs(line['deg']) > TURN_OK:
+            return None
+        mid = (line['gap_a'] + line['gap_p']) / 2
+        if abs(mid - center['gap']) > CONTACT_SIGMA:
+            return None
+        last = self.bot.probe('L', lift_mm=x8.FRONT_LIFT, max_mm=reach)
+        self.check_turn_probe(last, reach)
+        if not last['contact'] or last['gap'] <= TURN_NEAR or abs(last['gap'] - mid) > TURN_LINE:
+            return None
+        self._point(0., last['gap'], 'L')
+        self.log(ev='turn_line', gap_l=round(last['gap'], 1), off=round(last['gap'] - mid, 1))
+        self.log(ev='turn_shallow_verified', angle=round(line['deg'], 1), change=round(change, 1))
+        return dict(deg=line['deg'], gap=mid)
+
+    def check_turn_probe(self, reading, reach, side='L'):
+        """Only a completed empty stroke provides evidence of a missed wall."""
+        outcome = reading.get('by')
+        if reading['contact'] and outcome != 'aborted':
+            return
+        if outcome == 'max_reach' and reach - 0.4 <= reading.get('ext', -1) <= reach + 0.4:
+            return
+        # During a heading recheck _mark stages points on the current wall.
+        # Only mark() for a prospective new wall increments the wall index.
+        if getattr(self, '_mark', None) is not None and self._wid >= len(self.walls):
+            self.cancel_turn()
+            self.wall_yaw = self.cur['yaw']
+        self._stop_probe_recovery('turn_probe_incomplete', side=side, outcome=outcome,
+                                  requested_mm=reach, reported_mm=reading.get('ext'))
+
     def stepped_turn(self, yaw_old, first, max_turn=TURN_MAX, expected=None, *, front_hint=None):
         """Concave corner turn (Dec 13): turn `first`, then A/P after every step of at most TURN_STEP.
         A reading that still matches the OLD wall (corner under CORNER_RANGE[0]) or a miss -> one more
@@ -1514,6 +1620,11 @@ class LoopFollower(x8.Follower):
                 if toe_contacts and abs(cur + step) > max_turn:
                     remaining = math.copysign(max_turn, cur + step) - cur
                     if remaining * step <= 0 or abs(remaining) < 2.0:
+                        break
+                    if (blind and abs(remaining) <= TURN_CONFIRM_DIR
+                            and self.bot.last_ap == (False, False)):
+                        self.log(ev='turn_limit_sampled', turned=round(cur, 1),
+                                 remaining=round(remaining, 1))
                         break
                     step = math.copysign(min(abs(remaining), abs(step)), step)
                 elif step < 0.0 and (blind or expected is not None) and abs(cur + step) > max_turn:
@@ -1604,6 +1715,8 @@ class LoopFollower(x8.Follower):
                     return face
             if abs(w['deg']) <= TURN_OK or nearby:
                 lp = self.bot.probe('L')
+                if toe_contacts and lp.get('by') == 'aborted':
+                    self.check_turn_probe(lp, 95)
                 mid = (w['gap_a'] + w['gap_p']) / 2
                 off = lp['gap'] - mid if lp['contact'] else None
                 self.log(ev='turn_line', gap_l=round(lp['gap'], 1) if lp['contact'] else None,
@@ -1611,6 +1724,20 @@ class LoopFollower(x8.Follower):
                 if off is not None and abs(off) <= TURN_LINE:
                     self._point(0.0, lp['gap'], 'L')
                     return dict(deg=w['deg'], gap=mid)
+                if (toe_contacts and front_hint and expected is None and not line_seeked
+                        and off is None and not w.get('provisional') and abs(w['deg']) <= TURN_OK
+                        and CORNER_RANGE[0] <= -corner < TURN_LINE_CORNER
+                        and min(w['gap_a'], w['gap_p']) > TURN_NEAR):
+                    self.check_turn_probe(lp, 95)
+                    del self.cur['pts'][n0:]
+                    n_angles = len(self._apy)
+                    face = self.recheck_shallow_face(w)
+                    if face is not None:
+                        return face
+                    del self.cur['pts'][n0:]
+                    del self._apy[n_angles:]
+                    line_seeked = True
+                    self.log(ev='turn_shallow_unconfirmed', corner=round(corner, 1))
                 supported = False
                 if (toe_contacts and expected is None and front_hint and not w.get('provisional')
                         and TURN_LINE_CORNER <= -corner <= max_turn and abs(w['deg']) <= TURN_OK
@@ -1722,6 +1849,21 @@ class LoopFollower(x8.Follower):
                         self._front_point(f4)
                     return self.concave(self.front_distance(f4))
         if theta is not None and -theta > SHALLOW_STEEP:
+            # An oblique face can reach G on its lateral segment well before
+            # either forward toe. Treat the line as a hypothesis while both
+            # fronts are clear. Two configurations must each repeat tightly.
+            if (self.paired_front and not f3['contact'] and not self._turn_retries
+                    and -theta <= SHALLOW_TURN_MAX
+                    and min(f['ext'] - x8.G_FWD, g2['ext'] - x8.G_FWD2) > x8.G_REPEAT_TOL_MM
+                    and max(f.get('repeat_separation_mm', math.inf),
+                            g2.get('repeat_separation_mm', math.inf)) <= CONTACT_SIGMA):
+                count = len(self.corners)
+                self.log(ev='oblique_front_trial', theta=round(theta, 1))
+                ok = self.try_shallow(yaw_old, theta, SHALLOW_WALK, [q1, self.pending[-1]],
+                                      require_repeat=True)
+                if len(self.corners) == count:
+                    self._ignore_left = True
+                return ok
             self.log(ev='shallow_steep', theta=round(theta, 1))
             self._ignore_left = True             # a normal corner ahead: the straight probe will meet it
             if self.toe_contacts:
@@ -1768,30 +1910,60 @@ class LoopFollower(x8.Follower):
         error = max((abs(nx * q[0] + ny * q[1] - offset) for q in hints), default=0.0)
         return heading, error
 
-    def early_shallow_line(self, target, hints):
-        """After one probe spacing, a short face may already support both side samples."""
-        start = len(self.cur['pts'])
-        nangles = len(self._apy)
+    def early_shallow_line(self, target, hints, incoming):
+        """Check the outgoing line at two guarded stations before committing a corner."""
+        start, nangles = len(self.cur['pts']), len(self._apy)
         walked, front = self.walk_watching(PROBE_DX)
-        if front is None and walked >= PROBE_DX - 2:
-            w = self.sample_side_line()
-            if w is not None:
-                heading, offset = self._trial_line(w,hints)
-                if abs(x9_close.wrap(heading-target)) <= AP_CONFIRM and offset <= SHALLOW_LINE_MM:
-                    moved, front = self.walk_watching(SHALLOW_VERIFY_STEP)
-                    walked += moved
-                    if moved >= SHALLOW_VERIFY_STEP - 2:
-                        second = self.sample_side_line()
-                        if second is not None:
-                            check, off = self._trial_line(second,hints)
-                            if abs(x9_close.wrap(check-heading)) <= AP_CONFIRM and off <= SHALLOW_LINE_MM:
-                                self.log(ev='shallow_early_confirm', advance=round(walked,1))
-                                return walked, front, second
+        if front is not None or walked < PROBE_DX - 2:
+            return walked, front, None, True
+        w, pair = self.probe_side_triplet()
+        origin = self.bot.yaw() if pair is not None else None
+        realigned = False
+        if (pair is not None and pair.get('repeat_spread_deg', math.inf) <= TURN_CONFIRM_DIR
+                and self.short_probes and self.paired_front and len(hints) == 2):
+            # Both frontend G profiles have already been repeat-confirmed. A
+            # different leg observed A/P twice but failed its full middle stroke.
+            # The pair can aim a new probe, never certify the wall on its own.
+            heading, off = self._trial_line(pair, hints)
+            corner = x9_close.wrap(heading - incoming)
+            realigned = (min(pair['gap_a'], pair['gap_p']) > TURN_NEAR
+                         and abs(pair['deg']) <= SHALLOW_AGREE_DEG
+                         and -SHALLOW_MAX <= corner <= -SHALLOW_MIN
+                         and abs(x9_close.wrap(heading - target)) <= SHALLOW_AGREE_DEG
+                         and off <= SHALLOW_LINE_MM)
+            if realigned:
+                self.log(ev='shallow_side_reorient', delta_deg=round(pair['deg'], 1),
+                         front_residual_mm=round(off, 1))
+                self._turn_in_steps(x9_close.wrap(heading - self.bot.yaw()))
+                limit = math.ceil(self.a.gap + self.a.gap_tol + SIDE_CONFIRM_MARGIN)
+                if abs(x9_close.wrap(self.bot.yaw() - heading)) <= TURN_OK:
+                    w, _ = self.probe_side_triplet(limit)
+                target = heading
+        moved = 0.0
+        if w is not None:
+            heading, off = self._trial_line(w, hints)
+            if abs(x9_close.wrap(heading - target)) <= AP_CONFIRM and off <= SHALLOW_LINE_MM:
+                moved, front = self.walk_watching(SHALLOW_VERIFY_STEP)
+                if front is None and moved >= SHALLOW_VERIFY_STEP - 2:
+                    second = self.probe_side_triplet(limit)[0] if realigned else self.sample_side_line()
+                    if second is not None:
+                        check, off = self._trial_line(second, hints)
+                        if abs(x9_close.wrap(check - heading)) <= AP_CONFIRM and off <= SHALLOW_LINE_MM:
+                            self.log(ev='shallow_early_confirm', advance=round(walked + moved, 1))
+                            return walked + moved, front, second, True
+        if realigned:
+            # Undo the verification step on its own heading, then let the outer
+            # rollback reverse the original approach. No forward retry on a miss.
+            if moved > 1.0:
+                self.walk(-moved)
+            self._turn_in_steps(x9_close.wrap(origin - self.bot.yaw()))
+        else:
+            walked += moved
         del self.cur['pts'][start:]
         del self._apy[nangles:]
-        return walked, front, None
+        return walked, front, None, not realigned
 
-    def try_shallow(self, yaw_old, theta, distance, hints):
+    def try_shallow(self, yaw_old, theta, distance, hints, *, require_repeat=False):
         """A G or side candidate may turn and test a line before changing the map."""
         self._trial_slip_count = len(self._n_walls)
         self.mark()
@@ -1804,17 +1976,19 @@ class LoopFollower(x8.Follower):
         self._turn_in_steps(initial)
         approach_yaw = self.bot.yaw()
         walked, front = 0.0, None
+        continue_search = True
         if two_point and len(hints) >= 2 and distance >= PROBE_DX + SHALLOW_VERIFY_STEP:
-            walked, front, verified = self.early_shallow_line(yaw_old+initial,hints)
+            walked, front, verified, continue_search = self.early_shallow_line(yaw_old + initial, hints, yaw_old)
             if verified is not None:
                 self.pending[:] = hints
                 self._shallow = True
                 return self.settle('concave', yaw_old, verified)
-        if front is None and distance-walked > 1.0:
+        if continue_search and front is None and distance-walked > 1.0:
             more, front = self.walk_watching(distance-walked)
             walked += more
         self.log(ev='shallow_walk', walked=round(walked), front=round(front, 1) if front is not None else None)
-        w = self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX, expected=initial)
+        w = (self.stepped_turn(yaw_old, first=0.0, max_turn=SHALLOW_TURN_MAX, expected=initial)
+             if continue_search else None)
         if w is None and not two_point:
             self._turn_in_steps(x9_close.wrap(approach_yaw - self.bot.yaw()))
             w = self.wall_angle_any(allow_blind_seek=False)
@@ -1831,7 +2005,7 @@ class LoopFollower(x8.Follower):
             agrees = direction_ok and (not two_point or error <= SHALLOW_LINE_MM)
             self.log(ev='shallow_line', corner=round(corner, 1), error=round(error, 1), agrees=bool(agrees))
             if agrees:
-                if front is not None and two_point:
+                if front is not None and two_point and not require_repeat:
                     accepted = True
                 else:
                     verify_yaw = self.bot.yaw()

@@ -758,6 +758,7 @@ class Robot:
         tries.sort(key=lambda x: x['deg'])
         m = tries[len(tries) // 2] if len(tries) == 3 else dict(
             deg=(w['deg'] + w2['deg']) / 2, gap_a=(w['gap_a'] + w2['gap_a']) / 2, gap_p=(w['gap_p'] + w2['gap_p']) / 2)
+        m['repeat_spread_deg'] = tries[-1]['deg'] - tries[0]['deg']
         print('  A/P re-measured: ' + ', '.join(f"{x['deg']:+.1f}" for x in tries) + f" deg -> {m['deg']:+.1f}")
         return m
 
