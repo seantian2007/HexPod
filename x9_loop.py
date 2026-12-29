@@ -983,6 +983,11 @@ class LoopFollower(x8.Follower):
         return w
 
     def record_corner(self, corner):
+        # Keep the contact-time turn separate from later wall-heading corrections.
+        if self.toe_contacts:
+            if not self.corners:
+                self._opening_contact_turn = corner['corner_deg']
+            self._latest_contact_turn = corner['corner_deg']
         self.corners.append(corner)
 
     def settle(self, kind, yaw_old, w=None):
@@ -1371,6 +1376,7 @@ class LoopFollower(x8.Follower):
         gyro = (hn - h1) if (h1 is not None and hn is not None) else None
         ok_gyro = gyro is not None and abs(abs(gyro) - 360.0) <= LOOP_GYRO_TOL and gyro * total > 0
         ok_turn = ok_sum or ok_gyro
+        ok_winding = False
         if getattr(self.bot, 'yaw_reference_frame', None) is not None:
             winding = self.wall_yaw - self.walls[1]['yaw']
             rate = self.wall_drift_rate()
@@ -1385,12 +1391,20 @@ class LoopFollower(x8.Follower):
                     winding = local
                     self.log(ev='local_wall_winding', angle=round(local,2))
             self.log(ev='winding_check', winding=round(winding, 2), tolerance=round(tolerance, 2))
-            ok_turn = ok_turn and abs(abs(winding) - 360.0) <= tolerance
+            ok_winding = abs(abs(winding) - 360.0) <= tolerance
+            ok_turn = ok_turn and ok_winding
         ok_type = cn['kind'] == c1['kind'] and abs(cn['corner_deg'] - c1['corner_deg']) <= MATCH_DEG
         # the dead-reckoned corners drift with the gyro too (lap 7: the right corner was 192 cm from
         # corner 1, 0.24 of the perimeter): a drift-corrected 360 lets the position check be looser
         frac = CLOSE_FRAC_GYRO if ok_gyro else CLOSE_FRAC
         ok_pos = near is not None and near <= max(CLOSE_MIN, frac * per)
+        if (not ok_type and getattr(self, '_opening_contact_turn', None) is not None
+                and ok_turn and ok_pos and ok_gyro and ok_winding
+                and cn['kind'] == c1['kind']
+                and abs(self._latest_contact_turn - self._opening_contact_turn) <= MATCH_DEG):
+            ok_type = True
+            self.log(ev='closing_contact_turn_match', opening=self._opening_contact_turn,
+                     returning=self._latest_contact_turn)
         if ok_turn or (near is not None and near < CLOSE_MIN) or gyro is not None:
             self.log(ev='loop_check', total=round(total, 1), near=round(near) if near is not None else None,
                      per=round(per), ok_turn=int(ok_turn), ok_type=int(ok_type), ok_pos=int(ok_pos),
