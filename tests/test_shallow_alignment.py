@@ -93,3 +93,45 @@ def test_partial_or_aborted_center_never_authorizes_the_alignment(reading):
         f.early_shallow_line(-128.37, HINTS, -95.17)
     f.bot.turn.assert_not_called()
     f.walk_watching.assert_called_once_with(60.)
+
+
+def wrapped_probe(reading):
+    bot = SimpleNamespace(probe_model='toe', link=SimpleNamespace(frame={}), yaw=lambda: 0.)
+    raw_probe = Mock(return_value=reading)
+    bot.probe = raw_probe
+    bot.wall_angle = lambda *args, **kwargs: Robot.wall_angle(bot, *args, **kwargs)
+    follower = LoopFollower(bot, SimpleNamespace())
+    follower.log = Mock()
+    return follower, raw_probe
+
+
+def test_partial_anterior_stroke_stops_before_requesting_posterior_stroke():
+    f, raw_probe = wrapped_probe(dict(contact=False, gap=None, by='max_reach', ext=35.))
+    with pytest.raises(ProbeRecoveryStop, match='turn_probe_incomplete'):
+        f.bot.wall_angle(max_mm=52)
+    assert raw_probe.call_count == 1
+    assert raw_probe.call_args.args[0] == 'A'
+    f.log.assert_called_once_with(ev='lap_stop', reason='turn_probe_incomplete', side='A',
+                                  outcome='max_reach', requested_mm=52, reported_mm=35.)
+
+
+def test_operator_abort_during_heading_check_preserves_current_wall_and_its_index():
+    f, _ = wrapped_probe(dict(contact=True, gap=42., by='aborted', ext=42.))
+    f._wid = 0
+    f.wall_yaw = -20.
+    f.walls = [{'pts': ['keep'], 'yaw': -20.}]
+    committed_reading = (0., 0, -20.)
+    f._apy = [committed_reading]
+    f.cancel_turn = Mock()
+
+    def bad_heading():
+        f.cur['pts'].append('tentative')
+        f._apy.append((1., 0, -99.))
+        f.bot.probe('G')
+
+    f.wall_angle_any = bad_heading
+    with pytest.raises(ProbeRecoveryStop, match='turn_probe_incomplete'):
+        f.heading_align()
+    assert f._mark is None and f._wid == 0 and f.wall_yaw == -20.
+    assert f.cur['pts'] == ['keep'] and f._apy == [committed_reading]
+    f.cancel_turn.assert_not_called()
