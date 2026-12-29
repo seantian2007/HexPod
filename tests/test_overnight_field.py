@@ -53,10 +53,11 @@ class OvernightFieldTest(unittest.TestCase):
 
     def test_empty_side_stroke_checks_forward_before_turning(self):
         o = LoopFollower.__new__(LoopFollower)
+        o.a = SimpleNamespace(seek=25)
         o.pending = ['confirmed touch']
         o.log = lambda **data: None
         calls = []
-        readings = iter([False, False, False, True])
+        readings = iter([False, False, False, True, True])
         def probe(side):
             calls.append(side)
             return {'contact': next(readings), 'gap': 16}
@@ -64,16 +65,18 @@ class OvernightFieldTest(unittest.TestCase):
         o.strafe = lambda d: d
         def advance(d):
             self.assertTrue(o._face_search)
+            calls.append('guarded forward')
             o.pending.append('trial')
             return d, None
         o.walk_watching = advance
         self.assertEqual(o.find_face_beyond_end(0), (16, None))
-        self.assertEqual(calls, ['A','P','L','L'])
+        self.assertEqual(calls, ['A', 'L', 'L', 'guarded forward', 'A', 'L'])
         self.assertEqual(o.pending, ['confirmed touch'])
         self.assertFalse(o._face_search)
 
     def test_blocked_exterior_trial_undoes_only_its_own_motion(self):
         o = LoopFollower.__new__(LoopFollower)
+        o.a = SimpleNamespace(seek=25)
         o.pending = []
         o.log = lambda **data: None
         o.bot = SimpleNamespace(probe=lambda side: {'contact': False, 'gap': None})
@@ -87,8 +90,7 @@ class OvernightFieldTest(unittest.TestCase):
         o.walk_watching = lambda d: next(segments)
         self.assertEqual(o.find_face_beyond_end(0), (None, None))
         self.assertFalse(o._face_search)
-        self.assertEqual(motions[1], ('walk', -40))
-        self.assertEqual(motions[0][1], -motions[2][1])
+        self.assertEqual(motions, [('strafe', 25), ('strafe', 25), ('walk', -40), ('strafe', -50)])
 
     def test_front_face_can_be_confirmed_after_rear_stroke_clears_endpoint(self):
         o = LoopFollower.__new__(LoopFollower)
@@ -171,6 +173,7 @@ class OvernightFieldTest(unittest.TestCase):
 
     def test_tentative_advance_preserves_confirmed_front_wall(self):
         follower = LoopFollower.__new__(LoopFollower)
+        follower.a = SimpleNamespace(seek=25)
         follower.pending = []
         follower.bot = SimpleNamespace(probe=lambda side: {'contact': False, 'gap': None})
         follower.strafe = lambda distance: distance

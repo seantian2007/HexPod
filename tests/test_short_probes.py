@@ -45,6 +45,16 @@ def follower(wall):
 
 
 class TestShortProbes(unittest.TestCase):
+    def test_formal_default_and_explicit_comparisons(self):
+        import exp_follow
+        from unittest.mock import patch
+        for formal, options, expected in [
+                (True, [], True), (True, ['--no-short-probes'], False),
+                (True, ['--legacy-probes'], False), (True, ['--front-end', 'direct'], False),
+                (True, ['--gap', '65'], False), (False, [], False)]:
+            with self.subTest(formal=formal, options=options), patch('sys.argv', ['trial', *options]):
+                self.assertEqual(exp_follow.parse('test', formal).short_probes, expected)
+
     def test_recovery_gets_an_actual_near_contact(self):
         wall = Wall(72, .80, 5)
         o = follower(wall)
@@ -127,6 +137,9 @@ class TestShortProbes(unittest.TestCase):
         wall = Wall(110, .6, 4)
         o = follower(wall)
         self.assertIsNone(o._keep_side_reading(dict(contact=False, gap=None), fallback=72))
+        self.assertTrue(o.side_witness_needed)
+        self.assertEqual(wall.strokes, [])
+        self.assertFalse(o.tracking_side()['contact'])
         self.assertEqual(wall.moves, [])
         self.assertEqual(wall.strokes, [52, 95])
 
@@ -152,7 +165,8 @@ class TestShortProbes(unittest.TestCase):
         o = follower(Wall(54.018, .56, 3))
         e = o.ekf = Mock(g=52, n=0, motion_table=o.motion_table)
         e.command.return_value = e.steering_neutral.return_value = 0
-        o.a.step, o.a.side_every = 50, 1
+        o.a.step, o.a.side_every = 50, 2
+        o.k = 2
         o.bot = SimpleNamespace(last_scale=1, last_slope=None)
         o.ekf_start = Mock()
         o.walk, o.dist = lambda step: step, 0
@@ -160,7 +174,109 @@ class TestShortProbes(unittest.TestCase):
         o.ekf_start.assert_called_once()
         e.innovation.assert_not_called()
         e.update.assert_not_called()
+        e.predict.assert_not_called()
+        self.assertTrue(o.side_witness_needed)
+        o.k = 3 # The independent short check also runs on an unscheduled pass.
+        self.assertFalse(Follower.ekf_step(o))
+        self.assertFalse(o.side_witness_needed)
+        self.assertEqual(o._recovery_count, 0)
         e.predict.assert_called_once()
+
+    def test_evening_post_ap_middle_miss_blocks_odd_pass_forward_command(self):
+        from unittest.mock import Mock
+        from x8_follow import Follower
+        for ap_gap in (37.8, 48.2):
+            with self.subTest(ap_gap=ap_gap):
+                wall = Wall(110, .6, 4)
+                o = follower(wall)
+                o.k, o.a.step, o.a.side_every = 19, 50, 2
+                o.ekf = Mock(g=ap_gap)
+                o.walk = Mock()
+                o.wall_ended = Mock(return_value=True)
+                o._keep_side_reading(dict(contact=False, gap=None), fallback=ap_gap)
+                self.assertTrue(Follower.ekf_step(o))
+                self.assertEqual(wall.strokes, [52, 95])
+                o.walk.assert_not_called()
+                self.assertTrue(o.side_witness_needed)
+                o.wall_ended.assert_called_once()
+
+    def test_reacquiring_old_face_requests_quiet_independent_middle_probe(self):
+        from unittest.mock import Mock
+        o = follower(Wall(74.4, .6, 3))
+        o.k, o.a.seek, o.wall_yaw, o.dist = 18, 40, -90, 252
+        o._side_seek_along = None
+        o.find_end = lambda: 100
+        o.strafe = Mock(side_effect=lambda mm: .58 * mm)
+        o.side = Mock(side_effect=[dict(contact=True, gap=74.4), dict(contact=True, gap=35.6),
+                                   dict(contact=True, gap=40.0)])
+        self.assertTrue(o.convex())
+        self.assertFalse(o.need_align)
+        self.assertTrue(o.side_witness_needed)
+        self.assertEqual(o._recovery_count, 1)
+        o.k += 1
+        self.assertTrue(o.tracking_side()['side_witness'])
+        self.assertFalse(o.side_witness_needed)
+        self.assertEqual(o._recovery_count, 0)
+        self.assertEqual(o.side.call_args.kwargs['max_mm'], 52)
+
+    def test_backstep_forward_oscillation_exhausts_net_progress_budget(self):
+        from x9_loop import NO_PROGRESS_N
+        o = follower(Wall(40, 1, 0))
+        o.corners = []
+        o.dist = 100
+        self.assertFalse(o.no_progress())
+        for k in range(1, NO_PROGRESS_N + 1):
+            o.dist = 50 if k % 2 else 100
+            self.assertEqual(o.no_progress(), k == NO_PROGRESS_N)
+
+    def test_post_shuffle_noise_at_short_probe_limit_does_not_restart_approach(self):
+        o = follower(Wall(50.8, 0, 0))
+        o.side_witness_needed = True
+        o.k, o._recovered_at, o._recovery_count, o._recovered_gap = 54, 53, 2, 46.8
+        self.assertTrue(o.tracking_side()['side_witness'])
+        self.assertEqual(o._recovery_count, 0)
+        self.assertFalse(o.side_witness_needed)
+
+    def test_witness_requires_clearance_short_stroke_and_fresh_corroboration(self):
+        cases = [(4, 1, 46.8, 'side_clearance_too_small'),
+                 (53, 1, 46.8, 'repeated_side_recoil'),
+                 (50.8, 1, 35, 'repeated_side_recoil'),
+                 (50.8, 3, 46.8, 'repeated_side_recoil')]
+        for gap, passes, prior, reason in cases:
+            with self.subTest(gap=gap, passes=passes, prior=prior):
+                wall = Wall(gap, 0, 0)
+                o = follower(wall)
+                o.side_witness_needed = True
+                o.k, o._recovered_at, o._recovery_count, o._recovered_gap = 53+passes, 53, 2, prior
+                with self.assertRaisesRegex(ProbeRecoveryStop, reason):
+                    o.tracking_side()
+                self.assertFalse(wall.moves)
+
+    def test_convex_edge_placement_requires_a_fresh_shifted_toe_and_both_fronts_clear(self):
+        from unittest.mock import Mock
+        miss = dict(contact=False, gap=None)
+        for ahead, front, middle in ((True, None, 38.), (True, 9., None), (False, None, None),
+                                     (True, None, None)):
+            with self.subTest(ahead=ahead, front=front, middle=middle):
+                o = follower(Wall(95., .5, 2.))
+                o.a.right_probe, o.a.step, o.toe_contacts = True, 50., True
+                o.dist, o.pending = 0., []
+                o.bot = SimpleNamespace(probe=Mock(return_value=dict(contact=ahead, gap=65. if ahead else None)))
+                o.walk_watching = Mock(return_value=(40. if front is None else 0., front))
+                o.side = Mock(side_effect=[miss, miss, dict(contact=middle is not None, gap=middle)])
+                o.strafe = Mock(return_value=27.)
+                if middle is None:
+                    with self.assertRaisesRegex(ProbeRecoveryStop, 'short_side_contact_unconfirmed'):
+                        o.recover_side_contact(66., edge_ahead=True)
+                else:
+                    self.assertEqual(o.recover_side_contact(66., edge_ahead=True)['gap'], middle)
+                    self.assertTrue(o.side_witness_needed)
+                self.assertEqual(o.dist, 40. if ahead and front is None else 0.)
+                if ahead:
+                    o.walk_watching.assert_called_once_with(50.)
+                else:
+                    o.walk_watching.assert_not_called()
+                o.strafe.assert_called_once()
 
     def test_repeated_ap_with_no_heading_error_stops(self):
         o = follower(Wall(40, 1, 2))

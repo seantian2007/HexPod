@@ -27,6 +27,7 @@ def follower(*strokes):
     obj.toe_contacts = True
     obj.bot = SimpleNamespace(yaw=lambda: 0)
     obj.pose = [0, 0]
+    obj._wid = 0
     obj.k = 0
     obj.pending, obj.corners = [], []
     obj.actions = []
@@ -46,21 +47,62 @@ def follower(*strokes):
     return obj
 
 
-def test_conflicting_right_contact_enters_corner_check_instead_of_walking():
-    # At 21:14:17 R1 hit at 36.4 mm but missed the 51.4 mm repeat. Even if
-    # the new full-length repeat also misses, the next walk must be withheld.
-    f = follower(stroke('G'), stroke('H', 36.4), stroke('H'), stroke('H'))
+def test_isolated_right_contact_withholds_both_turn_and_walk_for_this_pass():
+    # Recorded E-to-F prefix, with three additional clear witness strokes.
+    f = follower(stroke('G'), stroke('H', 36.4), stroke('H'), stroke('H'),
+                 stroke('H'), stroke('F'), stroke('H'))
     f.closed = f.need_align = False
+    f.a.max_steps = 1
     f.new_wall_record = f.observe_wall_drift = Mock()
     f.battery_low = f.no_progress = lambda: False
     f.concave = Mock(return_value=False)
     f.ekf_step = Mock(side_effect=AssertionError('advanced after a blocked front'))
     f.run()
-    assert f.actions == [('G', x8.G_MAX), ('H', 80), ('H', 51.4), ('H', 80)]
-    assert f.concave.call_args.args[0] == pytest.approx(36.4)
-    assert f.concave.call_args.kwargs['front_hint'] is None
+    assert f.actions == [('G', x8.G_MAX), ('H', 80), ('H', 51.4), ('H', 80),
+                         ('H', 80), ('F', 80), ('H', 80)]
+    f.concave.assert_not_called()
     assert f.pending == []
     f.ekf_step.assert_not_called()
+
+
+def test_alternate_height_can_confirm_a_real_right_only_obstacle():
+    checked = dict(stroke('H', 64.0), probe_frame=123456)
+    f = follower(stroke('G'), stroke('H', 66.0), stroke('H'), stroke('H'), checked)
+    guarded = f.front()
+    assert guarded['guard_only']
+    assert f.review_front_guard(guarded) is checked
+    assert f.pending[-1][3]['probe_frame'] == 123456
+
+
+def test_independent_but_unlocalized_obstruction_enables_only_side_line_search():
+    f = follower(stroke('G'), stroke('H', 66.0), stroke('H'), stroke('H'),
+                 stroke('H'), stroke('F', 20))
+    guarded = f.front()
+    assert f.review_front_guard(guarded) is guarded
+    assert not f.pending
+
+
+def test_cleared_guard_caps_forward_motion_and_remembers_the_same_corridor():
+    f = follower(stroke('G'), stroke('H', 36.4), stroke('H'), stroke('H'),
+                 stroke('H'), stroke('F'), stroke('H'),
+                 stroke('G'), stroke('H', 28), stroke('H'), stroke('H'), stroke('H'))
+    assert f.review_front_guard(f.front()) is None
+    f.motion_table = None
+    f.wall_yaw = 0
+    f.bot.walk = lambda distance, heading: distance
+    assert LoopFollower.walk(f, 50) == pytest.approx(18.2)
+    second = f.front()
+    assert f.review_front_guard(second) is second
+    assert not f.pending
+
+
+def test_partial_or_aborted_guard_stroke_never_clears_a_forward_step():
+    from x9_loop import ProbeRecoveryStop
+    f = follower(stroke('G'), stroke('H', 11.6), stroke('H'), stroke('H'),
+                 dict(stroke('H'), by='aborted'))
+    with pytest.raises(ProbeRecoveryStop, match='front_guard_incomplete'):
+        f.review_front_guard(f.front())
+    assert not f._front_guard
 
 
 def test_only_the_confirmed_front_frame_reaches_the_turn():
@@ -175,3 +217,15 @@ def test_kinematic_link_detects_wall_in_front_of_the_right_toe_only(monkeypatch)
     assert 'side=G contact=0' in lines[1]
     assert 'side=H contact=1 ext=32.0' in lines[3]
     assert f'y={-TOE_L1[1]:.1f}' in lines[3]
+
+
+def test_confirmed_left_guides_geometry_while_closer_uncertain_right_limits_clearance():
+    repeat = dict(stroke('G', 57), probe_frame=1007)
+    f = follower(stroke('G', 56), repeat, stroke('H', 28), stroke('H'), stroke('H'))
+    f.closed = f.need_align = False
+    f.new_wall_record = f.observe_wall_drift = Mock()
+    f.battery_low = f.no_progress = lambda: False
+    f.concave = Mock(return_value=False)
+    f.run()
+    f.concave.assert_called_once_with(28, front_hint=f.pending[-1])
+    assert f.pending[-1][3]['side'] == 'G'

@@ -220,6 +220,8 @@ def front_gap(ext):
 
 
 class Follower:
+    # A contact controller can request a fresh measurement before a scheduled walk.
+    side_witness_needed = False
     front_check_needed = False
 
     def __init__(self, bot, a):
@@ -736,13 +738,14 @@ class Follower:
         the filter's steering. True = the wall ended (convex corner)."""
         e = self.ekf
         target = self.a.gap
-        if e is None or self.k % self.a.side_every == 0 or (not getattr(self.a, 'fixed_side_rate', False) and abs(e.g - target) > EKF_FAST_ERR):
+        if (self.side_witness_needed or e is None or self.k % self.a.side_every == 0
+                or (not getattr(self.a, 'fixed_side_rate', False) and abs(e.g - target) > EKF_FAST_ERR)):
             if e is not None:
                 self.last_gap = e.g                # the fast part of the probe goes to the prediction
             s = self.tracking_side()
-            if e is None or s.get('after_strafe'):
-                # A lateral correction changes the pose. Use its final contact
-                # once as the new gap, including when starting a fresh filter.
+            if e is None or s.get('after_strafe') or s.get('side_witness'):
+                # At startup and reacquisition, initialize the gap from this
+                # contact. Its innovation against the pre-correction pose is stale.
                 if not s['contact']:
                     self.log(ev='side_miss', prev=None)
                     return self.wall_ended(None)
@@ -771,7 +774,7 @@ class Follower:
                     if self.hold_far_gap(observed):
                         return False
                     e = self.ekf
-        if self.front_check_needed:
+        if self.front_check_needed or self.side_witness_needed:
             return False
         phi = e.command(target, self.a.step)
         self.bot.drift_deg = phi

@@ -136,12 +136,16 @@ class ExpFollower(x9_loop.LoopFollower):
                 fgap = res['last_gap']          # where the wall ahead is now (calibration moved the body)
         return super().concave(fgap, first=first, front_hint=front_hint)
 
+    def record_corner(self, corner):
+        # Keep the map and event stream in sync if side reacquisition stops.
+        super().record_corner(corner)
+        self.rlog.ev('corner', **corner)
+
     def settle(self, kind, yaw_old, w=None):
         shallow, self._shallow = self._shallow, False
         count = len(self.corners)
         ok = super().settle(kind, yaw_old, w)
         if len(self.corners) > count:
-            self.rlog.ev('corner', **self.corners[-1])
             if self._pending_f is not None:            # front block on an oblique wall: -l * cot|c|
                 lat, h, fres = self._pending_f
                 self._pending_f = None
@@ -305,8 +309,8 @@ def parse(desc, cal):
                     help='optional control-pass limit (0 disables); a successful run ends at loop closure')
     ap.add_argument('--front-end', choices=['direct', 'ekf'], default='ekf',
                     help='direct side-gap feedback or online GapEKF')
-    ap.add_argument('--short-probes', action='store_true',
-                    help='formal EKF: acquire a short side contact before alignment and after lateral drift')
+    ap.add_argument('--short-probes', action=argparse.BooleanOptionalAction, default=None,
+                    help='verify the side gap with short strokes (default for formal Ripple EKF tracking)')
     ap.add_argument('--right-probe', action=argparse.BooleanOptionalAction, default=None,
                     help='pair left and right forward probes at each stop (default on formal hardware; requires H)')
     ap.add_argument('--fixed-side-rate', action='store_true',
@@ -375,8 +379,11 @@ def parse(desc, cal):
     if a.gap is None:
         # Command-space clearance. Leave room for servo deflection and the sweep's 70 mm reach.
         a.gap = 40.0 if formal else 25.0
-    if a.short_probes and (not formal or a.gap_model != 'sim' or a.front_end != 'ekf' or
-                           not (0 < a.gap_tol < a.gap and a.gap + a.gap_tol <= x8.EKF_BAND[1])):
+    short_compatible = (formal and a.gap_model == 'sim' and a.front_end == 'ekf'
+                        and 0 < a.gap_tol < a.gap and a.gap + a.gap_tol <= x8.EKF_BAND[1])
+    if a.short_probes is None:
+        a.short_probes = bool(short_compatible and a.gait == 'ripple')
+    elif a.short_probes and not short_compatible:
         ap.error('--short-probes requires formal toe EKF with simulation odometry, positive gap tolerance smaller than the target, '
                  'and gap + tolerance <= 55 mm')
     a.ctrl = a.front_end
