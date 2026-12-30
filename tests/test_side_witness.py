@@ -74,7 +74,7 @@ def test_start_needs_three_distinct_collinear_locations():
 
 def follower():
     f = LoopFollower.__new__(LoopFollower)
-    f.a = SimpleNamespace(gap=40., gap_tol=10.)
+    f.a = SimpleNamespace(gap=40., gap_tol=10., right_probe=True)
     f.motion_table={'strafe_left': {'ratio': .7}}
     f.short_probes = f.toe_contacts = True
     f.wall_yaw, f._mark = 0., None
@@ -167,3 +167,11 @@ def test_post_guard_recoil_uses_only_a_still_unused_correction():
     # The next observation cannot fund another inward move in this episode.
     assert f.confirm_span_gap(dict(gap=53,points=((20,54),(-60,52),(20,54)))) is None
     f.strafe.assert_called_once()
+
+
+def test_left_only_comparison_does_not_arm_two_front_recovery():
+    f = follower()
+    f.a.right_probe = False
+    f.bot = ProbeBot([])
+    assert f.side_span(starting=True) is None
+    assert not f.bot.calls and not f.front_check_needed

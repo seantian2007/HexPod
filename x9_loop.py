@@ -382,7 +382,7 @@ class LoopFollower(x8.Follower):
     def side_span(self, *, starting=False, middle_missed=False):
         # Auxiliary toe locations guide the controller. They do not become a
         # fictitious contact at x=0 or provide a new corner observation.
-        if not self.short_probes or not getattr(self, 'toe_contacts', False):
+        if not self.short_probes or not getattr(self, 'toe_contacts', False) or not self.paired_front:
             return None
         heading = getattr(self, 'wall_yaw', None)
         if not starting and (heading is None or getattr(self, '_mark', None) is not None):
@@ -630,7 +630,7 @@ class LoopFollower(x8.Follower):
                 face = self.side_span(starting=True, middle_missed=True)
                 if face is not None:
                     return dict(contact=True, gap=face['gap'], start_face=face, source='side_span')
-            established = (getattr(self, 'toe_contacts', False) and getattr(self, 'wall_yaw', None) is not None
+            established = (getattr(self, 'toe_contacts', False) and self.paired_front and self.wall_yaw is not None
                            and getattr(self, '_mark', None) is None and (verify_known or self.cur.get('yaw') is not None))
             if established and not getattr(self, '_span_used', False):
                 # Repeat only slightly beyond the short stroke, before a full
