@@ -124,4 +124,3 @@ def install():
         raise ValueError('Enable physical force-contact probes for this benchmark')
     mj.MjLink.probe = issue
     return FirmwareStroke
-
