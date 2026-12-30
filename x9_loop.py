@@ -199,6 +199,12 @@ class LoopFollower(x8.Follower):
             original_probe = bot.probe
             def observed_probe(side='L', *args, **kwargs):
                 hit = original_probe(side, *args, **kwargs)
+                # On an abort the firmware can echo the REQUESTED limit in ext.
+                # Leave the raw event in RunLog, but never interpret it as free space.
+                if self.short_probes and (hit.get('by') == 'aborted'
+                                          or (not hit['contact'] and hit.get('by') == '')):
+                    self._stop_probe_recovery('probe_interrupted', side=side,
+                                              probe_frame=hit.get('probe_frame'))
                 self._straight_chain.observe(self._wid, side, hit, bot.link.frame, self._inline_drift_probe)
                 return hit
             bot.probe = observed_probe
@@ -256,6 +262,8 @@ class LoopFollower(x8.Follower):
         return float(c * bx - s * by), float(s * bx + c * by)
 
     def walk(self, dist):
+        if dist:
+            self._standoff_gap = None
         guard = self._front_guard
         if dist > 0 and guard and guard['wall'] == self._wid:
             # Keep sampling both feet at short intervals while traversing the
@@ -274,6 +282,8 @@ class LoopFollower(x8.Follower):
         return max(0.0, along if dist >= 0 else -along)
 
     def strafe(self, dist):
+        if dist:
+            self._standoff_gap = None
         heading = self._heading()
         moved = super().strafe(dist)
         if self.paired_front:
@@ -318,6 +328,8 @@ class LoopFollower(x8.Follower):
         self._recovered_gap = None
         self.side_witness_needed = False
         self._side_seek_along = None
+        self._standoff_gap = None
+        self._standoff_used = False
         self._small_heading_checks = []
         self.walls.append(dict(n=len(self.walls), yaw=None, pts=[point[:3] for point in self.pending], height=None,
                                pose_start=[round(v) for v in self.pose]))
@@ -348,6 +360,40 @@ class LoopFollower(x8.Follower):
                  front_blocked=blocked is not None)
         return self.side(max_mm=95.0) if blocked is None and walked > 1.0 else None
 
+    def _check_standoff(self, gap):
+        """Queue one guarded step on a reachable straight face after inward shuffling stalled."""
+        if (not getattr(self, '_following_step', False) or self._standoff_used
+                or not self.paired_front or self._mark is not None or self.need_align
+                or self.wall_yaw is None or not self._side_needs_approach(gap)
+                or gap > 95.0 - 2 * CONTACT_SIGMA):
+            return None
+        yaw = self.bot.yaw()
+        relative = x9_close.wrap(self.wall_yaw - yaw)
+        if abs(relative) > AP_TRUST:
+            return None
+        # Cap both strokes to the observed face plus its measurement uncertainty.
+        # A fresh anterior hit checks that the face continues ahead of L.
+        dy = PROBE_DX * math.tan(math.radians(relative))
+        limit = min(95, math.ceil(gap + max(0.0, dy) + CONTACT_SIGMA + SIDE_CONFIRM_MARGIN))
+        with self.control_side_probes():
+            a = self.bot.probe('A', max_mm=limit)
+            if not a['contact'] or a.get('by') != 'current' or abs(x9_close.wrap(self.bot.yaw() - yaw)) > TURN_OK:
+                return None
+            l = self.bot.probe('L', max_mm=math.ceil(gap + CONTACT_SIGMA + SIDE_CONFIRM_MARGIN))
+        if (not l['contact'] or l.get('by') != 'current' or abs(x9_close.wrap(self.bot.yaw() - yaw)) > TURN_OK
+                or min(l['gap'], a['gap']) <= TURN_NEAR
+                or abs(l['gap'] - gap) > CONTACT_SIGMA or abs(a['gap'] - l['gap'] - dy) > CONTACT_SIGMA):
+            return None
+        self._standoff_used = True
+        self._standoff_gap = l['gap']
+        self._standoff_reading = l
+        self._standoff_yaw = yaw
+        self._standoff_at = self.k
+        self._standoff_front_clear = False
+        self.side_witness_needed = self.front_check_needed = True
+        self.log(ev='side_standoff', gap_mm=round(l['gap'], 1), ahead_mm=round(a['gap'], 1))
+        return l
+
     def recover_side_contact(self, gap, *, edge_ahead=False):
         """Approach a face observed by the middle toe and verify the net gain after recoil."""
         target, tol = self.a.gap, self.a.gap_tol
@@ -356,11 +402,15 @@ class LoopFollower(x8.Follower):
         clearance = max(x8.EKF_BAND[0], target - 2 * tol)
         ratio = self.motion_table['strafe_left']['ratio']
         if self._recovery_count >= 2:
+            supported = self._check_standoff(gap)
+            if supported is not None:
+                return supported
             self._stop_probe_recovery('repeated_side_recoil', previous_recoveries=self._recovery_count,
                                       gap_mm=round(gap, 1), last_recovery_pass=self._recovered_at)
         self._recovery_count += 1
         weak_gain = False
         diagnostic_used = False
+        reading = None
         for attempt in range(1, 4):
             # On a grippy floor the full command could move the body. Preserve
             # clearance even in that case and split a large approach into pulses.
@@ -408,6 +458,10 @@ class LoopFollower(x8.Follower):
             if weak and weak_gain:
                 break
             weak_gain, gap = weak, after
+        if reading is not None and reading['contact']:
+            supported = self._check_standoff(reading['gap'])
+            if supported is not None:
+                return supported
         self._stop_probe_recovery('short_side_contact_unconfirmed')
 
     def _side_needs_approach(self, gap):
@@ -419,6 +473,19 @@ class LoopFollower(x8.Follower):
     def tracking_side(self):
         if not self.short_probes:
             return super().tracking_side()
+        prior = getattr(self, '_standoff_gap', None)
+        if prior is not None and getattr(self, '_following_step', False):
+            self._standoff_gap = None
+            # This L was the final side stroke. Both complete front negatives
+            # followed it at this same stance; another side stroke could push
+            # the body away again and invalidate the newly checked corridor.
+            if (self.k != self._standoff_at + 1 or not self._standoff_front_clear
+                    or abs(x9_close.wrap(self.bot.yaw() - self._standoff_yaw)) > TURN_OK):
+                self._stop_probe_recovery('side_standoff_unconfirmed')
+            self.side_witness_needed = False
+            step = min(self.a.step, x8.FRONT_SAFE / 2, PROBE_DX / 2)
+            self.log(ev='side_standoff_step', gap_mm=round(prior, 1), step_limit_mm=step)
+            return dict(self._standoff_reading, side_witness=True, step_limit_mm=step)
         limit = self.a.gap + self.a.gap_tol
         reading = self.side(max_mm=math.ceil(limit + SIDE_CONFIRM_MARGIN))
         short_hit = reading['contact']
@@ -442,6 +509,8 @@ class LoopFollower(x8.Follower):
                     reading = dict(reading, side_witness=True)
                 if self.k > self._recovered_at:
                     self._recovery_count = 0
+                    if reading['gap'] < self.a.gap + self.a.gap_tol - CONTACT_SIGMA:
+                        self._standoff_used = False
         return reading
 
     def _keep_side_reading(self, reading, fallback=None, *, edge_ahead=False):
@@ -515,6 +584,11 @@ class LoopFollower(x8.Follower):
         selected = left
         if self.paired_front:
             right = self._right_front()
+            if getattr(self, '_standoff_gap', None) is not None:
+                left_limit = x8.G_MAX if left.get('side') == 'G' else x8.FRONT_MAX
+                self._standoff_front_clear = all(
+                    not r['contact'] and r.get('by') == 'max_reach' and r['ext'] >= limit
+                    for r, limit in ((left, left_limit), (right, x8.FRONT_MAX)))
             self.front_check_needed = False
             if right['contact']:
                 left_ahead = left['contact'] and not left.get('left')
@@ -866,6 +940,8 @@ class LoopFollower(x8.Follower):
                 self._stop_probe_recovery('repeated_alignment_without_heading_error')
 
     def hold_far_gap(self, observed):
+        if getattr(self, '_standoff_gap', None) is not None:
+            return True
         if not self.toe_contacts or observed <= x8.EKF_BAND[1]:
             return False
         # A fixed sideways command can repeatedly undershoot on a slick floor.
@@ -889,7 +965,13 @@ class LoopFollower(x8.Follower):
         """X8's EKF step + the heading check (Dec 12 run 162420): a heading error looks like slip to the
         filter, which then crab-walks along the wall with the body turned. Slip above _n_check or the
         steering at its limit EKF_SAT_WALKS walks in a row -> A/P before the next step."""
-        ended = super().ekf_step()
+        if getattr(self, '_standoff_gap', None) is not None and self.front_check_needed:
+            return False
+        self._following_step = True
+        try:
+            ended = super().ekf_step()
+        finally:
+            self._following_step = False
         if ended or self.ekf is None or self.front_check_needed:
             return ended
         last = self.steps[-1] if self.steps else {}
@@ -1306,6 +1388,7 @@ class LoopFollower(x8.Follower):
         super().ekf_start(gap)
 
     def mark(self):
+        self._standoff_gap = None
         self._trial_slip_count = len(self._n_walls)
         if self.ekf is not None and not self.new_wall and getattr(self.ekf, 'sig_n', 99) < 8.0:
             self._n_walls.append(self.ekf.n)     # this wall's learned slip (filter converged)
