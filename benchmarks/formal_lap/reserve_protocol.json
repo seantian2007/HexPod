@@ -1,0 +1,13 @@
+{
+  "role": "Unopened independent reserve",
+  "cases_sha256": "0f96c6d4f978b6ab1ca84c421f39acf348754c711aa86b1582a3fd68cad8e34e",
+  "intermittent7": {
+    "arm_after_completed_walk_commands": 5,
+    "walk_minimum_absolute_amount_mm_exclusive": 1,
+    "side_signals": ["A", "P", "L", "S in lateral reach phase"],
+    "counter": "Count otherwise positive results within each lateral stroke extent class after arming.",
+    "counter_starts_at_zero": true,
+    "mask_when": "(positive_index + case.phase) % 7 == 0",
+    "mask_response": "Keep extending physically through the stroke limit with contact readout suppressed."
+  }
+}

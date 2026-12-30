@@ -189,7 +189,7 @@ class SimLink:
         z = TOE_L2[2] + lift
         max_mm = max(10.0, min(max_mm, {'G': 135.0, 'S': 130.0}.get(side, 95.0)))
 
-        def ray(x, y, dx, dy, limit, offset=0.0, why='thr'):
+        def ray(x, y, dx, dy, limit, offset=0.0, why='current'):
             # Cast from behind the standing toe along the same line so a toe
             # already across the wall registers a contact at zero extension.
             t = self._cast((x - 150 * dx, y - 150 * dy), (dx, dy), lift)
@@ -219,7 +219,7 @@ class SimLink:
             t = self._cast((20.0, TOE_L2[1] + out), (-1, 0), lift)
             if t is not None and t <= max_mm:
                 ext = min(max_mm, max(0.0, t + noise))
-                return ext, (20.0 - ext, TOE_L2[1] + out, z), 'thr'
+                return ext, (20.0 - ext, TOE_L2[1] + out, z), 'current'
         return None
 
     def _probe(self, side, max_mm, reach, lift_mm=50):
@@ -231,6 +231,7 @@ class SimLink:
         point = None
         toe_model = getattr(self, 'probe_model', 'legacy') == 'toe'
         if toe_model and side in ('L', 'A', 'P', 'F', 'G', 'H', 'S'):
+            by = 'max_reach'
             hit = self._toe_probe(side, max_mm, reach, lift_mm, noise)
             if hit is not None:
                 ext, point, by = hit

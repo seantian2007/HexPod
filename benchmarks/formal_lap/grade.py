@@ -95,6 +95,24 @@ def grade_lap(case, dest):
     physical = [json.loads(line) for line in (dest / "physical_probes.jsonl").read_text().splitlines()]
     aligned = len(probes) == len(physical) and all(
         e["side"] == z["side"] and abs(e["max_mm"] - z["limit"]) <= 0.51 for e, z in zip(probes, physical))
+    start_hits = outgoing_hits = 0
+    if aligned and len(visits) > count:
+        for event, stroke in zip(probes, physical):
+            if (not event["contact"] or event["side"] not in ("A", "P", "L", "S")
+                    or (event["side"] == "S" and event.get("by") != "reach")):
+                continue
+            face = stroke.get("actual_wall")
+            frame = event["frame_end"]
+            previous_face_frame = sampled[visits[count - 1], 0]
+            if face == "wall_0" and frame > previous_face_frame:
+                if len(visits) <= count + 1 or frame <= sampled[visits[count + 1], 0]:
+                    start_hits += 1
+            if face == "wall_1" and len(visits) > count + 1 and frame > sampled[visits[count], 0]:
+                outgoing_hits += 1
+    row.update(physical_start_wall_revisit=len(visits) > count,
+               physical_reported_return_start_side_hits=start_hits,
+               physical_reported_return_outgoing_side_hits=outgoing_hits,
+               both_revisited_face_identities=bool(start_hits and outgoing_hits))
     row["probe_timing_alignment"] = aligned
     strokes = []
     for k, stroke in enumerate(physical):
@@ -203,8 +221,9 @@ def write_csv(file, rows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--reserve", action="store_true")
     args = parser.parse_args()
-    cases = json.loads((HERE / "cases.json").read_text())
+    cases = json.loads((HERE / ("reserve.json" if args.reserve else "cases.json")).read_text())
     laps, strokes, faces = [], [], []
     for case in cases:
         dest = args.output / case["id"]
@@ -218,6 +237,6 @@ if __name__ == "__main__":
     write_csv(args.output / "scores.csv", laps)
     write_csv(args.output / "side_strokes.csv", strokes)
     write_csv(args.output / "association.csv", faces)
-    for label, group in (("primary", [r for r in laps if r["batch"] != "walk_onset"]),
+    for label, group in ((("reserve" if args.reserve else "primary"), [r for r in laps if r["batch"] != "walk_onset"]),
                          ("delayed-loss", [r for r in laps if r["batch"] == "walk_onset"])):
         print(f"{label}: {sum(r['strict'] for r in group)}/{len(group)} completed with correct topology")

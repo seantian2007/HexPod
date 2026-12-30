@@ -27,6 +27,8 @@ Use `--ids main01` on the runner for a single case. The grader prints the number
 
 At an injected miss, the physical toe finishes its scheduled extension and retracts. Compact and full counters include A, P, L and the lateral reach phase of S. Compact means a request below the 95 mm full limit. For S the tested lateral reach is recorded separately from the longitudinal sweep extension. Printed contact-loss counts describe actual suppression events. A run that stops before a type of stroke occurs provides no evidence about recovery from a lost reading of that type.
 
+The separate reserve in `reserve.json` contains four further polygons. Each appears in a clean trial and a matched intermittent-loss trial. The disturbance starts after five completed walks and suppresses one of seven otherwise positive observations in each extent class. The exact schedule is recorded in `reserve_protocol.json`. Select this set with `--reserve` for both commands and a new output directory.
+
 ## Controller and plant
 
 The simulated controller uses the formal Ripple entry point, the motion table, side-gap EKF, left and right front checks and the normal offline back end. The harness turns off the viewer and imposes a 240-pass simulation evaluation budget. No geometry is passed via the estimator's `--truth` option. A controller stop just after launch can also leave too few contacts for the back end.
@@ -40,3 +42,7 @@ The simulated controller uses the formal Ripple entry point, the motion table, s
 `side_strokes.csv` records reported hits, actual toe-to-wall contact during sensing, natural misses on physical contact, deliberately masked hits and reports without physical contact. It also reports the independent model prediction that a fixed body could reach a wall with at least 8 mm clearance from both stroke limits. For reports, the commanded toe point at the reporting pose is compared with the finite physical wall. Signed outward displacement and maximum displacement use physical body poses. They include the motion that occurs during that stroke. Stroke outcomes within a run are correlated.
 
 `association.csv` counts side hits on an unintended wall during an independently verified tracking prefix and stationary three-hit A/P/L groups that sample multiple distinct wall faces. A positive force reading at a real obstacle can still be assigned to the wrong wall by the mapping system.
+
+## Isolated recoil measurement
+
+Run `python benchmarks/formal_lap/recoil.py . ../recoil.csv` for the wall-versus-air fixture. Each matched pair receives identical toe targets until the wall robot's stroke ends. The file reports differences in outward body movement during the stroke and after 25 settling frames. The fixture varies nominal foot clearance, prescribed friction, force-rise proxy and stroke geometry independently of the full-lap controller.

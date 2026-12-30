@@ -17,7 +17,7 @@ def file_hash(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def source_identity(repo):
+def source_identity(repo, manifest):
     def git(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
@@ -25,7 +25,7 @@ def source_identity(repo):
     return {
         "commit": git("rev-parse", "HEAD"),
         "tracked_source_diff": hashlib.sha256(git("diff", "HEAD", "--").encode()).hexdigest(),
-        "cases_sha256": file_hash(HERE / "cases.json"),
+        "cases_sha256": file_hash(manifest),
         "runner_sha256": file_hash(Path(__file__)),
         "stroke_protocol_sha256": file_hash(HERE / "stroke_protocol.py"),
         "python": sys.version.split()[0],
@@ -33,7 +33,7 @@ def source_identity(repo):
     }
 
 
-def run_child(repo, output, case):
+def run_child(repo, output, case, reserve):
     target = output / case["id"]
     target.mkdir(parents=True, exist_ok=True)
     finished = list(target.glob("exp*/sim.json"))
@@ -49,6 +49,8 @@ def run_child(repo, output, case):
         PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1",
     )
     command = [sys.executable, str(Path(__file__).resolve()), str(repo), str(output), "--case", case["id"]]
+    if reserve:
+        command.append("--reserve")
     print("Starting", case["id"], flush=True)
     with (target / "stdout").open("w", encoding="utf-8") as log:
         result = subprocess.run(command, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -104,11 +106,13 @@ def install_audit(case, observations):
         rec["proxy_would_hit"] = True
         side_stroke = stroke.side in ("A", "P", "L") or (stroke.side == "S" and stroke.phase == "reach")
         inject = case["fault"] == "compact_and_full" or (case["fault"] == "loss_after_walk8" and walks >= 8)
-        if inject and side_stroke:
-            extent = "compact" if stroke.limit < 94.5 else "full"
+        rare = case["fault"] == "intermittent7" and walks >= 5
+        if (rare or inject) and side_stroke:
+            extent = "compact" if (stroke.reach if stroke.side == "S" else stroke.limit) < 94.5 else "full"
             index = eligible[extent]
             eligible[extent] += 1
-            if (index + case["phase"]) % 5 in (0, 1):
+            mask = (index + case["phase"]) % 7 == 0 if rare else (index + case["phase"]) % 5 in (0, 1)
+            if mask:
                 rec["masked"] = True
                 stroke.contact = False
                 stroke.first_hit = None
@@ -166,17 +170,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path, help="Target code checkout")
     parser.add_argument("output", type=Path, help="Separate output folder for this source version")
+    parser.add_argument("--reserve", action="store_true", help="Use the separate frozen reserve set")
     parser.add_argument("--ids", nargs="+", help="Restrict to named cases")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--case", help=argparse.SUPPRESS)
     args = parser.parse_args()
     repo, output = args.repo.resolve(), args.output.resolve()
-    cases = json.loads((HERE / "cases.json").read_text())
+    manifest = HERE / ("reserve.json" if args.reserve else "cases.json")
+    cases = json.loads(manifest.read_text())
     if args.case:
         simulate(repo, output, next(c for c in cases if c["id"] == args.case))
     else:
         output.mkdir(exist_ok=True, parents=True)
-        identity = source_identity(repo)
+        identity = source_identity(repo, manifest)
         stamp = output / "source.json"
         if stamp.exists() and json.loads(stamp.read_text()) != identity:
             parser.error("The existing output is associated with different source, input or runtime versions.")
@@ -187,4 +193,4 @@ if __name__ == "__main__":
                 parser.error(f"Unknown case identifiers {sorted(unknown)}")
             cases = [c for c in cases if c["id"] in args.ids]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            list(pool.map(lambda case: run_child(repo, output, case), cases))
+            list(pool.map(lambda case: run_child(repo, output, case, args.reserve), cases))

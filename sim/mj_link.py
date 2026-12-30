@@ -285,7 +285,7 @@ class MjLink(kin_link.SimLink):
         if os.environ.get('SIM_FORCE_READOUT') == '1':
             point = motion.contact_target if motion.contact else (math.nan,) * 3
             extension = motion.contact_extent if motion.contact else max_mm
-            reason = 'current'
+            reason = 'current' if motion.contact else 'max_reach'
             if motion.contact and side == 'G' and motion.contact_segment == 2:
                 extension += min(max_mm, reach or 75.0)
             if motion.contact and side == 'S' and motion.contact_segment == 1:
