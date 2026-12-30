@@ -46,3 +46,16 @@ The simulated controller uses the formal Ripple entry point, the motion table, s
 ## Isolated recoil measurement
 
 Run `python benchmarks/formal_lap/recoil.py . ../recoil.csv` for the wall-versus-air fixture. Each matched pair receives identical toe targets until the wall robot's stroke ends. The file reports differences in outward body movement during the stroke and after 25 settling frames. The fixture varies nominal foot clearance, prescribed friction, force-rise proxy and stroke geometry independently of the full-lap controller.
+
+## Startup middle-probe loss
+
+Run this paired fixture against each checkout. Omit `--output` to create a fresh temporary directory automatically.
+
+```shell
+python benchmarks/formal_lap/startup.py --repo ../hexpod-baseline --output ../startup-baseline
+python benchmarks/formal_lap/startup.py --repo . --output ../startup-candidate
+```
+
+A rectangle and a five-wall room with a diagonal face are each tested at friction coefficients of 0.18 and 0.55. Each room and seed has an ordinary trial and a matched trial that withholds every genuine middle (L) threshold report through control pass 1. The foot completes and retracts from that stroke. Other probes keep their physical force-based readout. The evaluation allows 130 control passes per trial. These four synthetic settings specifically exercise a missing middle reading during initial alignment.
+
+`startup_results.csv` records alignment, actual suppressed threshold reports and the strict lap result. In addition, `verified_return` requires that the logged probes match the physical stroke records in sequence, with side contacts physically touching the starting wall and its outgoing neighbor on the return. Each trial retains the raw contact records and the full trajectory. An aligned start alone earns no credit for a closed lap.

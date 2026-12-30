@@ -71,9 +71,12 @@ def install_audit(case, observations):
     original_event = RunLog.ev
     eligible = {"compact": 0, "full": 0}
     walks = 0
+    control_pass = 0
 
     def log_event(logger, event_kind, /, **fields):
-        nonlocal walks
+        nonlocal walks, control_pass
+        if event_kind == 'step':
+            control_pass = fields.get('k', control_pass)
         if event_kind == "motion_end" and fields.get("action") == "walk" and abs(fields.get("amount") or 0) > 1:
             walks += 1
         return original_event(logger, event_kind, **fields)
@@ -107,19 +110,21 @@ def install_audit(case, observations):
         side_stroke = stroke.side in ("A", "P", "L") or (stroke.side == "S" and stroke.phase == "reach")
         inject = case["fault"] == "compact_and_full" or (case["fault"] == "loss_after_walk8" and walks >= 8)
         rare = case["fault"] == "intermittent7" and walks >= 5
+        mask = case["fault"] == "startup_middle" and stroke.side == "L" and control_pass <= 1
         if (rare or inject) and side_stroke:
             extent = "compact" if (stroke.reach if stroke.side == "S" else stroke.limit) < 94.5 else "full"
             index = eligible[extent]
             eligible[extent] += 1
             mask = (index + case["phase"]) % 7 == 0 if rare else (index + case["phase"]) % 5 in (0, 1)
-            if mask:
-                rec["masked"] = True
-                stroke.contact = False
-                stroke.first_hit = None
-                stroke.reason = "max_reach"
-                stroke.hit_xyz = [math.nan] * 3
-                stroke.hit_ext = 0.0
-                return False
+
+        if mask:
+            rec["masked"] = True
+            stroke.contact = False
+            stroke.first_hit = None
+            stroke.reason = "max_reach"
+            stroke.hit_xyz = [math.nan] * 3
+            stroke.hit_ext = 0.0
+            return False
         rec.update(report_pose=sim.true_pose(), reported_phase=stroke.phase)
         return True
 
@@ -158,7 +163,7 @@ def simulate(repo, output, case):
     physics.write_text(json.dumps(bias), encoding="utf-8")
     sys.argv = [
         run_lap.__file__, "--course", str(course), "--seed", str(case["seed"]), "--bias", str(physics),
-        "--rot", str(case["rotation_deg"]), "--right-probe", "--short-probes", "--max-steps", "240",
+        "--rot", str(case["rotation_deg"]), "--right-probe", "--short-probes", "--max-steps", str(case.get("max_steps", 240)),
         "--speed", "55", "--output", str(dest),
     ]
     with (dest / "physical_probes.jsonl").open("w", buffering=1, encoding="utf-8") as audit:
