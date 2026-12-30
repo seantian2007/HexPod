@@ -75,6 +75,7 @@ def test_start_needs_three_distinct_collinear_locations():
 def follower():
     f = LoopFollower.__new__(LoopFollower)
     f.a = SimpleNamespace(gap=40., gap_tol=10.)
+    f.motion_table={'strafe_left': {'ratio': .7}}
     f.short_probes = f.toe_contacts = True
     f.wall_yaw, f._mark = 0., None
     f.walls = [dict(yaw=0.)]
@@ -145,3 +146,24 @@ def test_aborted_short_middle_cannot_trigger_alternative_probes():
     with pytest.raises(ProbeRecoveryStop,match='side_probe_incomplete'):
         f.tracking_side()
     assert not f.bot.calls
+
+
+def test_failed_middle_is_not_repeated_to_acquire_the_start_line():
+    bot = ProbeBot([('S',42),('P',34),('A',46),('S',42)])
+    line = acquire_side_line(bot, 58, angle_limit=20, yaw_tolerance=3,
+                             line_tolerance=6, middle_missed=True)
+    assert line['gap'] == pytest.approx(40)
+    assert [side for side, _, _ in bot.calls] == ['S','P','A','S']
+
+
+def test_post_guard_recoil_uses_only_a_still_unused_correction():
+    f = follower()
+    f.k, f._span_verify, f._recovered_at, f._recovered_gap = 1, True, 1, 46.
+    f.bot = ProbeBot([('S',52),('P',50),('S',52),('S',42),('P',40),('S',42)])
+    result = f.tracking_side()
+    assert f.front_check_needed and f.side_witness_needed
+    assert result['gap'] < 45 and f._span_corrected
+    f.strafe.assert_called_once()
+    # The next observation cannot fund another inward move in this episode.
+    assert f.confirm_span_gap(dict(gap=53,points=((20,54),(-60,52),(20,54)))) is None
+    f.strafe.assert_called_once()

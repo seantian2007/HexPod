@@ -335,7 +335,7 @@ class LoopFollower(x8.Follower):
         self._verified_side = None
         self._standoff_used = False
         self._small_heading_checks = []
-        self._span_used = self._span_verify = False
+        self._span_used = self._span_verify = self._span_corrected = False
         self.walls.append(dict(n=len(self.walls), yaw=None, pts=[point[:3] for point in self.pending], height=None,
                                pose_start=[round(v) for v in self.pose]))
         self.pending = []
@@ -379,7 +379,7 @@ class LoopFollower(x8.Follower):
         finally:
             self._side_witness_active = previous
 
-    def side_span(self, *, starting=False):
+    def side_span(self, *, starting=False, middle_missed=False):
         # Auxiliary toe locations guide the controller. They do not become a
         # fictitious contact at x=0 or provide a new corner observation.
         if not self.short_probes or not getattr(self, 'toe_contacts', False):
@@ -393,7 +393,7 @@ class LoopFollower(x8.Follower):
             try:
                 if starting:
                     face = acquire_side_line(self.bot, limit, angle_limit=AP_TRUST, yaw_tolerance=TURN_CONFIRM_DIR,
-                                             line_tolerance=TURN_LINE)
+                                             line_tolerance=TURN_LINE, middle_missed=middle_missed)
                 else:
                     face = observe_known_side(self.bot, heading, limit, heading_tolerance=AP_CONFIRM,
                                               yaw_tolerance=TURN_CONFIRM_DIR)
@@ -555,15 +555,18 @@ class LoopFollower(x8.Follower):
         cap = self.a.gap + 0.75 * self.a.gap_tol
         gap = face['gap']
         if gap > cap:
-            if self._recovery_count >= 2:
+            if self._recovery_count >= 2 or getattr(self, '_span_corrected', False):
                 return None
             closest = min(g for _, g in face['points'])
             clearance = max(x8.EKF_BAND[0], self.a.gap - 2 * self.a.gap_tol)
             # Subtract the measurement uncertainty before budgeting displacement.
-            move = min(x8.STRAFE_MAX, gap - self.a.gap, closest - CONTACT_SIGMA - clearance)
+            aim = self.a.gap - self.a.gap_tol / 2
+            ratio = self.motion_table['strafe_left']['ratio']
+            move = min(x8.STRAFE_MAX, (gap - aim) / ratio, closest - CONTACT_SIGMA - clearance)
             if move < 1:
                 return None
             self._recovery_count += 1
+            self._span_corrected = True
             moved = self.strafe(move)
             self.log(ev='side_span_approach', command_mm=round(move, 1), predicted_mm=round(moved, 1))
             face = self.side_span()
@@ -591,7 +594,8 @@ class LoopFollower(x8.Follower):
             self.log(ev='side_standoff_step', gap_mm=round(pending['reading']['gap'], 1), step_limit_mm=step)
             return dict(pending['reading'], side_witness=True, step_limit_mm=step)
         limit = self.a.gap + self.a.gap_tol
-        if getattr(self, '_span_verify', False) and self.k > self._recovered_at:
+        if (getattr(self, '_span_verify', False)
+                and (self.k > self._recovered_at or not self.front_check_needed)):
             self._span_verify = False
             face = self.side_span()
             if (face is not None and not self._side_needs_approach(face['gap'])
@@ -599,6 +603,15 @@ class LoopFollower(x8.Follower):
                 reading = dict(contact=True, gap=face['gap'], side_witness=True, source='side_span')
                 self.queue_side_clearance(reading, self.bot.yaw())
                 return reading
+            if (face is not None and face['gap'] > self.a.gap + .75 * self.a.gap_tol
+                    and abs(face['gap'] - self._recovered_gap) <= CONTACT_SIGMA
+                    and not getattr(self, '_span_corrected', False)):
+                # The front probes can push the body out of the short band.
+                # A fresh, consistent line may authorize the one correction
+                # still unused in this loss episode. No new distance allowance.
+                verified = self.confirm_span_gap(face)
+                if verified is not None:
+                    return verified
             # A real middle touch can still identify the wall. If both
             # geometries fail here, do not mistake dropout for a true edge.
             reach = math.ceil(limit + SIDE_CONFIRM_MARGIN)
@@ -610,11 +623,11 @@ class LoopFollower(x8.Follower):
             reading = self.side(max_mm=math.ceil(limit + SIDE_CONFIRM_MARGIN))
         short_hit = reading['contact']
         if short_hit:
-            self._span_used = False
+            self._span_used = self._span_corrected = False
         else:
             self.verify_miss(reading, math.ceil(limit + SIDE_CONFIRM_MARGIN))
             if starting:
-                face = self.side_span(starting=True)
+                face = self.side_span(starting=True, middle_missed=True)
                 if face is not None:
                     return dict(contact=True, gap=face['gap'], start_face=face, source='side_span')
             established = (getattr(self, 'toe_contacts', False) and getattr(self, 'wall_yaw', None) is not None
@@ -989,7 +1002,10 @@ class LoopFollower(x8.Follower):
             turned = self.bot.turn(w['deg']) if abs(w['deg']) > 2.0 else 0.0
             self.wall_yaw = self.bot.yaw() + w['deg'] - turned
             self.need_align = False
-            measured = self.tracking_side(verify_known=True)
+            repeat = self.side_span() if initial is not None else None
+            measured = self.confirm_span_gap(repeat) if repeat is not None else None
+            if measured is None:
+                measured = self.tracking_side(verify_known=True)
             if not measured['contact']:
                 self._stop_probe_recovery('start_contact_lost')
             self.ekf_start(measured['gap'])

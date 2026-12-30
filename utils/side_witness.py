@@ -97,7 +97,7 @@ def observe_known_side(bot, wall_yaw, center_limit, *, heading_tolerance, yaw_to
                 angle=angle, points=(front, rear, last))
 
 
-def acquire_side_line(bot, center_limit, *, angle_limit, yaw_tolerance, line_tolerance):
+def acquire_side_line(bot, center_limit, *, angle_limit, yaw_tolerance, line_tolerance, middle_missed=False):
     """Independently measure a starting line using at least three physical toe locations.
 
     The existing S probe has a transverse reach at x=+20 before its sweep.
@@ -113,7 +113,10 @@ def acquire_side_line(bot, center_limit, *, angle_limit, yaw_tolerance, line_tol
     if first is None or abs(_wrap(bot.yaw() - yaw)) > yaw_tolerance:
         return None
     points = []
-    for side, x in (('L', 0.), ('P', -PROBE_DX), ('A', PROBE_DX)):
+    options = [('P', -PROBE_DX), ('A', PROBE_DX)]
+    if not middle_missed:
+        options.insert(0, ('L', 0.))
+    for side, x in options:
         limit = min(95, math.ceil(first[1] + abs(x - first[0]) * max_slope + CONTACT_SIGMA))
         sample = _point_or_miss(bot, side, max(S_SWEEP_MIN, limit))
         if abs(_wrap(bot.yaw() - yaw)) > yaw_tolerance:
