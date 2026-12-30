@@ -304,6 +304,22 @@ def provisional_side_frames(events, line_tolerance):
     return provisional
 
 
+def wall_trial_frames(evs):
+    """Wall start frames and intervals containing discarded trial contacts."""
+    # Keep the motion through a rejected trial, but omit its tentative wall contacts.
+    ts, aborted = [], []
+    for e in evs:
+        if e.get('ev') == 'turn_start' and e['frame'] is not None:
+            ts.append(e['frame'])
+        elif e.get('ev') == 'turn_abort' and ts and e['frame'] is not None:
+            aborted.append((ts.pop(), e['frame']))
+        elif (e.get('ev') == 'step' and e.get('step_ev') == 'lap_stop'
+              and e.get('discard_heading_after_frame') is not None and e.get('frame') is not None):
+            # The first frame belongs to the stop before the heading check.
+            aborted.append((e['discard_heading_after_frame'] + 1, e['frame']))
+    return ts, aborted
+
+
 def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     _ABL.clear()
     _ABL.update({k: v for k, v in abl.items() if k.isupper()})
@@ -347,13 +363,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
             return w - (m - 1)
         return w
 
-    # Keep the motion through a rejected trial, but omit its tentative wall contacts.
-    ts, aborted = [], []
-    for e in evs:
-        if e.get('ev') == 'turn_start' and e['frame'] is not None:
-            ts.append(e['frame'])
-        elif e.get('ev') == 'turn_abort' and ts and e['frame'] is not None:
-            aborted.append((ts.pop(), e['frame']))
+    ts, aborted = wall_trial_frames(evs)
 
     def wall_at(frame):
         return int(np.searchsorted(np.array(ts), frame, side='right')) if ts else 0

@@ -346,7 +346,26 @@ class LoopFollower(x8.Follower):
             self._point(0.0, r['gap'], 'L')
         return r
 
+    def discard_interrupted_trial(self):
+        """Discard uncommitted observations, keeping every actual motion."""
+        if getattr(self, '_mark', None) is None:
+            return {}
+        stage = getattr(self, '_heading_stage', None)
+        if stage is None:
+            self.cancel_turn()
+            self.wall_yaw = self.cur['yaw']
+            return {}
+        angle_count, direction_count, frame = stage
+        self._take_settle_points()
+        del self._apy[angle_count:]
+        directions = self._straight_chain.readings.get(self._wid, [])
+        del directions[direction_count:]
+        self._straight_chain.stroke.clear()
+        self._heading_stage = None
+        return {'discard_heading_after_frame': frame} if frame is not None else {}
+
     def _stop_probe_recovery(self, reason, **details):
+        details.update(self.discard_interrupted_trial())
         self.log(ev='lap_stop', reason=reason, **details)
         raise ProbeRecoveryStop(reason)
 
@@ -807,9 +826,12 @@ class LoopFollower(x8.Follower):
         n_points, n_angles = len(self.cur['pts']), len(self._apy)
         if checking:
             self._mark = n_points
+            frame = (self.bot.link.frame or {}).get('frame')
+            self._heading_stage = (n_angles, len(self._straight_chain.readings.get(self._wid, [])), frame)
         w = self.wall_angle_any()
         if checking:
             self._mark = None
+            self._heading_stage = None
         if w is None:
             if checking:
                 del self.cur['pts'][n_points:]
