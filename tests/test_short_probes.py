@@ -263,7 +263,9 @@ class TestShortProbes(unittest.TestCase):
                 o.dist, o.pending = 0., []
                 o.bot = SimpleNamespace(probe=Mock(return_value=dict(contact=ahead, gap=65. if ahead else None)))
                 o.walk_watching = Mock(return_value=(40. if front is None else 0., front))
-                o.side = Mock(side_effect=[miss, miss, dict(contact=middle is not None, gap=middle)])
+                o.side = Mock(side_effect=[dict(miss, by='max_reach', ext=68.),
+                                           dict(miss, by='max_reach', ext=95.),
+                                           dict(contact=middle is not None, gap=middle)])
                 o.strafe = Mock(return_value=27.)
                 if middle is None:
                     with self.assertRaisesRegex(ProbeRecoveryStop, 'short_side_contact_unconfirmed'):

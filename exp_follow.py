@@ -8,6 +8,7 @@ offline from those logs. Legacy corner and edge calibration are opt-in.
 import argparse
 import builtins
 import math
+from contextlib import contextmanager
 import os
 import time
 import traceback
@@ -109,6 +110,19 @@ class ExpFollower(x9_loop.LoopFollower):
             self._pending_f = (b['lat_mm'], h, res)
         self.log(ev='cal_booked', side=res['side'], probe=b['probe_mm'], odo_mm=b['odo_mm'], lat=b['lat_mm'],
                  corr=round(corr, 1), clipped=int(corr != want))
+
+    @contextmanager
+    def control_side_probes(self):
+        previous = self.rlog.ctx.get('side_witness')
+        with super().control_side_probes():
+            self.rlog.ctx['side_witness'] = True
+            try:
+                yield
+            finally:
+                if previous is None:
+                    del self.rlog.ctx['side_witness']
+                else:
+                    self.rlog.ctx['side_witness'] = previous
 
     def observe_wall_drift(self):
         self.rlog.ctx['drift_observation'] = True

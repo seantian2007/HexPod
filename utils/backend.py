@@ -359,7 +359,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         return int(np.searchsorted(np.array(ts), frame, side='right')) if ts else 0
 
     # ---- contacts (not from calibration blocks)
-    probes = [e for e in evs if e.get('ev') == 'probe' and not e.get('drift_observation') and e.get('frame') is not None
+    probes = [e for e in evs if e.get('ev') == 'probe' and not e.get('drift_observation') and not e.get('side_witness')
+              and e.get('frame') is not None
               and not any(start <= e['frame'] <= end for start, end in aborted)]
     if toe_odometry:
         tentative = provisional_side_frames(evs, cfg.get('x9', {}).get('TURN_LINE', 6.0))
