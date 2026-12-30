@@ -33,7 +33,7 @@ def source_identity(repo, manifest):
     }
 
 
-def run_child(repo, output, case, reserve):
+def run_child(repo, output, case, suite):
     target = output / case["id"]
     target.mkdir(parents=True, exist_ok=True)
     finished = list(target.glob("exp*/sim.json"))
@@ -49,8 +49,8 @@ def run_child(repo, output, case, reserve):
         PYTHONDONTWRITEBYTECODE="1", PYTHONUNBUFFERED="1",
     )
     command = [sys.executable, str(Path(__file__).resolve()), str(repo), str(output), "--case", case["id"]]
-    if reserve:
-        command.append("--reserve")
+    if suite != "cases":
+        command.append(f"--{suite}")
     print("Starting", case["id"], flush=True)
     with (target / "stdout").open("w", encoding="utf-8") as log:
         result = subprocess.run(command, cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -175,13 +175,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path, help="Target code checkout")
     parser.add_argument("output", type=Path, help="Separate output folder for this source version")
-    parser.add_argument("--reserve", action="store_true", help="Use the separate frozen reserve set")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--reserve", dest="suite", action="store_const", const="reserve")
+    suite.add_argument("--reserve2", dest="suite", action="store_const", const="reserve2")
+    parser.set_defaults(suite="cases")
     parser.add_argument("--ids", nargs="+", help="Restrict to named cases")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--case", help=argparse.SUPPRESS)
     args = parser.parse_args()
     repo, output = args.repo.resolve(), args.output.resolve()
-    manifest = HERE / ("reserve.json" if args.reserve else "cases.json")
+    manifest = HERE / f"{args.suite}.json"
     cases = json.loads(manifest.read_text())
     if args.case:
         simulate(repo, output, next(c for c in cases if c["id"] == args.case))
@@ -198,4 +201,4 @@ if __name__ == "__main__":
                 parser.error(f"Unknown case identifiers {sorted(unknown)}")
             cases = [c for c in cases if c["id"] in args.ids]
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            list(pool.map(lambda case: run_child(repo, output, case, args.reserve), cases))
+            list(pool.map(lambda case: run_child(repo, output, case, args.suite), cases))

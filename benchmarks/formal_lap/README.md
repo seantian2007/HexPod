@@ -27,7 +27,7 @@ Use `--ids main01` on the runner for a single case. The grader prints the number
 
 At an injected miss, the physical toe finishes its scheduled extension and retracts. Compact and full counters include A, P, L and the lateral reach phase of S. Compact means a request below the 95 mm full limit. For S the tested lateral reach is recorded separately from the longitudinal sweep extension. Printed contact-loss counts describe actual suppression events. A run that stops before a type of stroke occurs provides no evidence about recovery from a lost reading of that type.
 
-The separate reserve in `reserve.json` contains four further polygons. Each appears in a clean trial and a matched intermittent-loss trial. The disturbance starts after five completed walks and suppresses one of seven otherwise positive observations in each extent class. The exact schedule is recorded in `reserve_protocol.json`. Select this set with `--reserve` for both commands and a new output directory.
+The separate reserve in `reserve.json` contains four further polygons. Each appears in a clean trial and a matched intermittent-loss trial. The disturbance starts after five completed walks and suppresses one of seven otherwise positive observations in each extent class. The exact schedule is recorded in `reserve_protocol.json`. Select this set with `--reserve` for both commands and a new output directory. A second independent set uses eight additional polygons under the same intermittent-loss rule. Select it with `--reserve2`.
 
 ## Controller and plant
 

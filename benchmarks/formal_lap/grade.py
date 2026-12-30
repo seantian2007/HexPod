@@ -83,7 +83,8 @@ def grade_lap(case, dest):
         prefix += 1
     declared = bool(config.get("closed"))
     correct_stop = declared and physically_done and not sim["error"]
-    stops = [e.get("reason") for e in events if e.get("step_ev") == "lap_stop"]
+    stops = [e.get("reason") or e["step_ev"] for e in events
+             if e.get("step_ev") in ("lap_stop", "no_progress", "low_battery")]
     row = {key: case[key] for key in ("id", "batch", "map", "floor", "fault", "seed", "force_N")}
     row.update(
         walls=count, commits=len(corners), physical_witnesses=min(count, len(visits)), ordered_return=ordered,
@@ -221,9 +222,12 @@ def write_csv(file, rows):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--reserve", action="store_true")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--reserve", dest="suite", action="store_const", const="reserve")
+    suite.add_argument("--reserve2", dest="suite", action="store_const", const="reserve2")
+    parser.set_defaults(suite="cases")
     args = parser.parse_args()
-    cases = json.loads((HERE / ("reserve.json" if args.reserve else "cases.json")).read_text())
+    cases = json.loads((HERE / f"{args.suite}.json").read_text())
     laps, strokes, faces = [], [], []
     for case in cases:
         dest = args.output / case["id"]

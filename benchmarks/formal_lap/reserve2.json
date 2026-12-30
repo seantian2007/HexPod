@@ -1,0 +1,326 @@
+[
+  {
+    "id": "blind2_01",
+    "map": "general_convex_01",
+    "floor": "general_slick",
+    "mu_x": 0.22,
+    "mu_y": 0.22,
+    "seed": 119219,
+    "rotation_deg": -89,
+    "start_wall": 1,
+    "from_prev_wall_cm": 109.11,
+    "from_wall_cm": 31.71,
+    "nose_toward_wall_deg": -7.64,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        172.52272400424675,
+        221.7286836462028,
+        178.4340236701911,
+        204.9585183473688
+      ],
+      "turns": [
+        99.51179372639592,
+        86.27683195377023,
+        95.93399627942864,
+        78.27737804040521
+      ],
+      "start": {
+        "from_prev_wall_cm": 109.11,
+        "from_wall_cm": 31.71,
+        "nose_toward_wall_deg": -7.64
+      }
+    }
+  },
+  {
+    "id": "blind2_02",
+    "map": "general_reflex_02",
+    "floor": "general_even",
+    "mu_x": 0.43,
+    "mu_y": 0.43,
+    "seed": 135798,
+    "rotation_deg": -92,
+    "start_wall": 6,
+    "from_prev_wall_cm": 96.28,
+    "from_wall_cm": 33.28,
+    "nose_toward_wall_deg": 5.67,
+    "fault": "intermittent7",
+    "force_N": 2.0,
+    "phase": 6,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        164.0614696109916,
+        300.14674348599215,
+        216.57595163531403,
+        98.52666537822402,
+        105.55332365557456,
+        88.3237964580336,
+        114.25508636246566
+      ],
+      "turns": [
+        79.42306817601224,
+        92.51376925686117,
+        81.65099729999844,
+        74.27324524130393,
+        -52.64339636766718,
+        -45.77692543832063,
+        130.55924183181196
+      ],
+      "start": {
+        "from_prev_wall_cm": 96.28,
+        "from_wall_cm": 33.28,
+        "nose_toward_wall_deg": 5.67
+      }
+    }
+  },
+  {
+    "id": "blind2_03",
+    "map": "general_convex_03",
+    "floor": "general_cross",
+    "mu_x": 0.23,
+    "mu_y": 0.68,
+    "seed": 129287,
+    "rotation_deg": 29,
+    "start_wall": 3,
+    "from_prev_wall_cm": 40.87,
+    "from_wall_cm": 29.6,
+    "nose_toward_wall_deg": -8.16,
+    "fault": "intermittent7",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        159.24672397745252,
+        152.12066496134304,
+        156.77222360720512,
+        162.54764726025275,
+        156.58439795514323
+      ],
+      "turns": [
+        68.25080961786284,
+        80.72855337342617,
+        59.702504384991414,
+        84.3805976868482,
+        66.93753493687137
+      ],
+      "start": {
+        "from_prev_wall_cm": 40.87,
+        "from_wall_cm": 29.6,
+        "nose_toward_wall_deg": -8.16
+      }
+    }
+  },
+  {
+    "id": "blind2_04",
+    "map": "general_reflex_04",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 149782,
+    "rotation_deg": -128,
+    "start_wall": 5,
+    "from_prev_wall_cm": 45.45,
+    "from_wall_cm": 31.0,
+    "nose_toward_wall_deg": -2.81,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 1,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        97.47236234674581,
+        115.964842117406,
+        201.10313584130975,
+        321.212827441846,
+        191.75941198733653,
+        104.4913818803879,
+        90.12950986772051,
+        98.41158214781368
+      ],
+      "turns": [
+        90.64857669521786,
+        83.22795272278273,
+        85.47645820675854,
+        87.58127872939457,
+        75.94734578280622,
+        96.924724618445,
+        -77.57729741433755,
+        -82.22903934106733
+      ],
+      "start": {
+        "from_prev_wall_cm": 45.45,
+        "from_wall_cm": 31.0,
+        "nose_toward_wall_deg": -2.81
+      }
+    }
+  },
+  {
+    "id": "blind2_05",
+    "map": "general_convex_05",
+    "floor": "general_grip",
+    "mu_x": 0.86,
+    "mu_y": 0.86,
+    "seed": 147655,
+    "rotation_deg": -106,
+    "start_wall": 4,
+    "from_prev_wall_cm": 52.72,
+    "from_wall_cm": 30.96,
+    "nose_toward_wall_deg": 6.26,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        135.69527995352206,
+        125.40286572793596,
+        144.2456867379151,
+        137.90323566907236,
+        119.994283041059,
+        130.3207812648084
+      ],
+      "turns": [
+        61.462393969775576,
+        69.74299377926798,
+        52.917261850076216,
+        62.29221688936809,
+        64.28173203680117,
+        49.30340147471094
+      ],
+      "start": {
+        "from_prev_wall_cm": 52.72,
+        "from_wall_cm": 30.96,
+        "nose_toward_wall_deg": 6.26
+      }
+    }
+  },
+  {
+    "id": "blind2_06",
+    "map": "general_reflex_06",
+    "floor": "general_warp",
+    "mu_x": 0.71,
+    "mu_y": 0.24,
+    "seed": 144628,
+    "rotation_deg": 60,
+    "start_wall": 5,
+    "from_prev_wall_cm": 38.23,
+    "from_wall_cm": 31.38,
+    "nose_toward_wall_deg": 6.49,
+    "fault": "intermittent7",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        198.3470086766411,
+        222.21808191737009,
+        99.27446293563342,
+        104.91821611184784,
+        101.12024700594941,
+        146.30875437454918
+      ],
+      "turns": [
+        78.08830410127314,
+        81.10829565111669,
+        92.61121742911695,
+        -67.38369816761585,
+        78.57353457890758,
+        97.00234640720146
+      ],
+      "start": {
+        "from_prev_wall_cm": 38.23,
+        "from_wall_cm": 31.38,
+        "nose_toward_wall_deg": 6.49
+      }
+    }
+  },
+  {
+    "id": "blind2_07",
+    "map": "general_convex_07",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 129380,
+    "rotation_deg": 157,
+    "start_wall": 0,
+    "from_prev_wall_cm": 55.94,
+    "from_wall_cm": 32.71,
+    "nose_toward_wall_deg": 6.22,
+    "fault": "intermittent7",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        112.18635283625169,
+        139.3359832139462,
+        114.26465222815044,
+        105.82509483516924,
+        129.09892753915753,
+        130.8523685392359,
+        108.63155264764791
+      ],
+      "turns": [
+        42.960434708013764,
+        44.257374537632074,
+        62.68828550302345,
+        52.68777812854597,
+        40.2903504981108,
+        54.931199510015944,
+        62.184577114658
+      ],
+      "start": {
+        "from_prev_wall_cm": 55.94,
+        "from_wall_cm": 32.71,
+        "nose_toward_wall_deg": 6.22
+      }
+    }
+  },
+  {
+    "id": "blind2_08",
+    "map": "general_reflex_08",
+    "floor": "general_middle",
+    "mu_x": 0.56,
+    "mu_y": 0.56,
+    "seed": 146834,
+    "rotation_deg": -71,
+    "start_wall": 5,
+    "from_prev_wall_cm": 42.46,
+    "from_wall_cm": 30.63,
+    "nose_toward_wall_deg": -0.11,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "reserve",
+    "course": {
+      "walls": [
+        94.52026449650583,
+        121.1226059654226,
+        274.20033343903043,
+        94.53516359233033,
+        126.58729402939842,
+        121.39934238971586,
+        104.72118988940399
+      ],
+      "turns": [
+        120.16786451853886,
+        39.54405844648559,
+        87.81196574663954,
+        49.52228578588489,
+        87.6313648327631,
+        -53.43479423733697,
+        28.757254907024958
+      ],
+      "start": {
+        "from_prev_wall_cm": 42.46,
+        "from_wall_cm": 30.63,
+        "nose_toward_wall_deg": -0.11
+      }
+    }
+  }
+]
