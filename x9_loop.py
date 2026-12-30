@@ -480,6 +480,7 @@ class LoopFollower(x8.Follower):
         weak_gain = False
         diagnostic_used = False
         reading = None
+        corrections = 0
         for attempt in range(1, 4):
             # On a grippy floor the full command could move the body. Preserve
             # clearance even in that case and split a large approach into pulses.
@@ -487,6 +488,7 @@ class LoopFollower(x8.Follower):
             if move < 1:
                 break
             predicted = self.strafe(move)
+            corrections += 1
             # One slow stroke can verify either a near contact or partial progress.
             # A miss grants no movement budget. Keep the last confirmed reach as
             # the limit apart from the small debounce margin.
@@ -494,12 +496,6 @@ class LoopFollower(x8.Follower):
             reading = self.side(max_mm=reach)
             if not reading['contact']:
                 self.verify_miss(reading, reach)
-                # Verify the correction before spending the remaining long
-                # stroke. A span can establish a near gap, never grant another
-                # inward movement when the middle toe itself missed.
-                face = self.side_span()
-                if face is not None and face['gap'] <= near:
-                    reading = dict(contact=True, gap=face['gap'], source='side_span')
             if not reading['contact'] and reach < 95 and not diagnostic_used:
                 # Recoil can take the toe outside the last observed range.
                 # One stationary full stroke distinguishes that from losing
@@ -540,6 +536,20 @@ class LoopFollower(x8.Follower):
             supported = self._check_standoff(reading['gap'])
             if supported is not None:
                 return supported
+        # The ordinary recovery has exhausted its measured corrections or its
+        # one full-width verification. Only here can a different toe geometry
+        # rescue tracking on a previously established face.
+        if (reading is not None and getattr(self, 'toe_contacts', False) and self.paired_front
+                and getattr(self, 'walls', None) and self.cur['yaw'] is not None
+                and not getattr(self, '_span_used', False)):
+            self._span_used = True
+            if corrections >= 2:
+                self._span_corrected = True
+            face = self.side_span()
+            if face is not None and (not reading['contact'] or abs(reading['gap'] - face['gap']) <= CONTACT_SIGMA):
+                verified = self.confirm_span_gap(face)
+                if verified is not None:
+                    return verified
         self._stop_probe_recovery('short_side_contact_unconfirmed')
 
     def _side_needs_approach(self, gap):
@@ -630,11 +640,13 @@ class LoopFollower(x8.Follower):
                 face = self.side_span(starting=True, middle_missed=True)
                 if face is not None:
                     return dict(contact=True, gap=face['gap'], start_face=face, source='side_span')
-            established = (getattr(self, 'toe_contacts', False) and self.paired_front and self.wall_yaw is not None
-                           and getattr(self, '_mark', None) is None and (verify_known or self.cur.get('yaw') is not None))
-            if established and not getattr(self, '_span_used', False):
-                # Repeat only slightly beyond the short stroke, before a full
-                # 95 mm miss can physically push the body outside all toe ranges.
+            startup_heading = (self.k == 1 and getattr(self, 'toe_contacts', False) and self.paired_front
+                               and self.wall_yaw is not None and getattr(self, '_mark', None) is None
+                               and (verify_known or self.cur.get('yaw') is not None))
+            if startup_heading and not getattr(self, '_span_used', False):
+                # During initial alignment retain the compact corroboration.
+                # On subsequent passes a short L miss goes directly to full L,
+                # preserving the normal wall-end observation and corner path.
                 reach = math.ceil(limit + SIDE_CONFIRM_MARGIN + CONTACT_SIGMA)
                 reading = self.side(max_mm=min(95,reach))
                 self.verify_miss(reading, min(95,reach))

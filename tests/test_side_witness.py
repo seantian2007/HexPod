@@ -1,6 +1,6 @@
 from collections import deque
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -97,15 +97,54 @@ def test_auxiliary_probe_does_not_bridge_committed_or_partial_winding():
     assert not f._side_witness_active and f._straight_chain.readings=={3:4}
 
 
-def test_midwall_two_complete_misses_use_measured_bracket_and_front_guard():
+def middle(answers):
+    answers = iter(answers)
+    def probe(max_mm):
+        gap = next(answers)
+        if gap is None:
+            return dict(contact=False,ext=max_mm,by='max_reach',gap=None)
+        return dict(contact=True,by='current',gap=gap)
+    return Mock(side_effect=probe)
+
+
+def test_established_wall_end_uses_short_then_full_middle_without_extra_sweeps():
+    f = follower()
+    f.side = middle([None,None])
+    f.bot = ProbeBot([])
+    assert not f.tracking_side()['contact']
+    assert [c.kwargs['max_mm'] for c in f.side.call_args_list] == [52,95]
+    assert not f.bot.calls and not f.front_check_needed
+    f.strafe.assert_not_called()
+
+
+def test_real_full_recovery_uses_original_motion_and_middle_probe_order():
+    f = follower()
+    f.side = middle([None,59,None,40])
+    f.bot = ProbeBot([])
+    assert f.tracking_side()['gap'] == 40
+    assert [c.kwargs['max_mm'] for c in f.side.call_args_list] == [52,95,61,95]
+    f.strafe.assert_called_once()
+    assert not f.bot.calls
+
+
+def test_exhausted_middle_recovery_uses_measured_bracket_and_front_guard():
     f=follower()
-    f.side=Mock(side_effect=lambda max_mm:dict(contact=False,ext=max_mm,by='max_reach',gap=None))
+    f.side=middle([None,59,None,None])
     f.bot=ProbeBot([('S',42),('P',34),('S',42)]*2)
+    commands = Mock()
+    commands.attach_mock(f.side, 'L')
+    commands.attach_mock(f.strafe, 'strafe')
+    f.bot.probe = Mock(wraps=f.bot.probe)
+    commands.attach_mock(f.bot.probe, 'aux')
     r=f.tracking_side()
     assert r['gap']==pytest.approx(40) and r['source']=='side_span'
     assert f.front_check_needed and f.side_witness_needed
-    assert [c.kwargs['max_mm'] for c in f.side.call_args_list]==[52,60]
-    f.strafe.assert_not_called()
+    assert commands.mock_calls[:5] == [
+        call.L(max_mm=52), call.L(max_mm=95), call.strafe(f.strafe.call_args.args[0]),
+        call.L(max_mm=61), call.L(max_mm=95),
+    ]
+    assert [cmd.args[0] for cmd in commands.mock_calls[5:]] == ['S','P','S']
+    f.strafe.assert_called_once()
     f.k+=1
     assert f.tracking_side()['side_witness'] and f.side_witness_needed
     assert f._verified_side['k'] == f.k and f.front_check_needed
@@ -113,21 +152,30 @@ def test_midwall_two_complete_misses_use_measured_bracket_and_front_guard():
 
 def test_far_bracket_checks_new_stance_and_preserves_clearance():
     f=follower()
-    f.side=Mock(side_effect=lambda max_mm:dict(contact=False,ext=max_mm,by='max_reach',gap=None))
+    f.side=middle([None,59,None,None])
     f.bot=ProbeBot([('S',55),('P',48),('S',55),('S',44),('P',41),('S',44)])
     found=f.tracking_side()
-    f.strafe.assert_called_once()
+    assert f.strafe.call_count == 2
     assert 0 < f.strafe.call_args.args[0] <= 48 - 8 - 20
     assert f.side_witness_needed and f.front_check_needed and 40 < found['gap'] < 45
 
 
 def test_far_bracket_that_cannot_verify_does_not_seek_again():
     f=follower()
-    f.side=Mock(side_effect=lambda max_mm:dict(contact=False,ext=max_mm,by='max_reach',gap=None))
+    f.side=middle([None,59,None,None])
     f.bot=ProbeBot([('S',55),('P',48),('S',55),('S',None)])
     with pytest.raises(ProbeRecoveryStop,match='side_span_approach_unconfirmed'):
         f.tracking_side()
-    f.strafe.assert_called_once()
+    assert f.strafe.call_count == 2
+
+
+def test_two_prior_corrections_leave_no_inward_move_for_alternative_line():
+    f = follower()
+    f.side = middle([None,59,55,None,None])
+    f.bot = ProbeBot([('S',55),('P',48),('S',55)])
+    with pytest.raises(ProbeRecoveryStop,match='short_side_contact_unconfirmed'):
+        f.tracking_side()
+    assert f.strafe.call_count == 2
 
 
 def test_start_double_miss_physically_acquires_an_alternative_line_first():
