@@ -1,0 +1,9 @@
+id,map,mu,seed,fault,baseline_genuine_trigger_suppressions,baseline_startup_aligned,baseline_verified_return,baseline_stop,first_candidate_genuine_trigger_suppressions,first_candidate_startup_aligned,first_candidate_verified_return,first_candidate_stop,conservative_genuine_trigger_suppressions,conservative_startup_aligned,conservative_verified_return,conservative_stop
+rectangle_35_none,rectangle,0.18,35,none,0,True,True,loop_closed,0,True,True,loop_closed,0,True,True,loop_closed
+rectangle_35_startup_middle,rectangle,0.18,35,startup_middle,2,False,False,start_wall_out_of_reach,1,True,True,loop_closed,1,True,True,loop_closed
+cut_corner_42_none,cut_corner,0.55,42,none,0,True,True,loop_closed,0,True,True,loop_closed,0,True,True,loop_closed
+cut_corner_42_startup_middle,cut_corner,0.55,42,startup_middle,2,False,False,start_wall_out_of_reach,1,True,True,loop_closed,1,True,True,loop_closed
+rectangle_37_none,rectangle,0.55,37,none,0,True,True,loop_closed,0,True,True,loop_closed,0,True,True,loop_closed
+rectangle_37_startup_middle,rectangle,0.55,37,startup_middle,2,False,False,start_wall_out_of_reach,1,True,True,loop_closed,1,True,True,loop_closed
+cut_corner_45_none,cut_corner,0.18,45,none,0,True,True,loop_closed,0,True,True,loop_closed,0,True,True,loop_closed
+cut_corner_45_startup_middle,cut_corner,0.18,45,startup_middle,2,False,False,start_wall_out_of_reach,1,True,False,corner_recovery_exhausted,1,True,True,loop_closed
