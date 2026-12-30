@@ -7,6 +7,9 @@ legacy calibration mode. On hardware the default front check probes L1, then
 R1 (firmware command H), before each forward step. Use --no-right-probe for a
 left-only comparison. The formal Ripple EKF uses short side probes by default;
 --no-short-probes selects the original full-stroke tracking comparison.
+During a missed side contact, the follower can sample additional toe locations at
+the same stop to reestablish the wall using this run's measurements. The raw
+strokes are logged; inferred center gaps are used only for control.
 Wall heights are a separate diagnostic (--height).
 
 Start beside a wall with the wall on the robot's left:

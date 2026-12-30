@@ -1,0 +1,902 @@
+[
+  {
+    "id": "main01",
+    "map": "skew_four",
+    "floor": "slick",
+    "mu_x": 0.16,
+    "mu_y": 0.16,
+    "seed": 701,
+    "rotation_deg": -37,
+    "start_wall": 2,
+    "from_prev_wall_cm": 89.3,
+    "from_wall_cm": 28.45,
+    "nose_toward_wall_deg": 0.99,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 4,
+    "batch": "main",
+    "course": {
+      "walls": [
+        178.71765441612087,
+        110.47624178980746,
+        188.0,
+        128.09761902549167
+      ],
+      "turns": [
+        94.24068220187667,
+        80.62293930569564,
+        102.62583687890731,
+        82.51054161352039
+      ],
+      "start": {
+        "from_prev_wall_cm": 89.3,
+        "from_wall_cm": 28.45,
+        "nose_toward_wall_deg": 0.99
+      }
+    }
+  },
+  {
+    "id": "main02",
+    "map": "skew_four",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 702,
+    "rotation_deg": -60,
+    "start_wall": 0,
+    "from_prev_wall_cm": 58.35,
+    "from_wall_cm": 33.07,
+    "nose_toward_wall_deg": 6.65,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "main",
+    "course": {
+      "walls": [
+        188.0,
+        128.09761902549167,
+        178.71765441612087,
+        110.47624178980746
+      ],
+      "turns": [
+        102.62583687890731,
+        82.51054161352039,
+        94.24068220187667,
+        80.62293930569564
+      ],
+      "start": {
+        "from_prev_wall_cm": 58.35,
+        "from_wall_cm": 33.07,
+        "nose_toward_wall_deg": 6.65
+      }
+    }
+  },
+  {
+    "id": "main03",
+    "map": "clipped_five",
+    "floor": "medium",
+    "mu_x": 0.48,
+    "mu_y": 0.48,
+    "seed": 703,
+    "rotation_deg": 53,
+    "start_wall": 0,
+    "from_prev_wall_cm": 83.17,
+    "from_wall_cm": 30.62,
+    "nose_toward_wall_deg": 3.02,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "main",
+    "course": {
+      "walls": [
+        210.0,
+        87.3212459828649,
+        104.06248123122953,
+        131.2173768980313,
+        122.80065146407001
+      ],
+      "turns": [
+        103.24051991518718,
+        34.485791078719046,
+        56.83945325265029,
+        81.98052653673744,
+        83.45370921670599
+      ],
+      "start": {
+        "from_prev_wall_cm": 83.17,
+        "from_wall_cm": 30.62,
+        "nose_toward_wall_deg": 3.02
+      }
+    }
+  },
+  {
+    "id": "main04",
+    "map": "clipped_five",
+    "floor": "axis_xy",
+    "mu_x": 0.19,
+    "mu_y": 0.78,
+    "seed": 704,
+    "rotation_deg": 36,
+    "start_wall": 4,
+    "from_prev_wall_cm": 57.23,
+    "from_wall_cm": 32.17,
+    "nose_toward_wall_deg": -3.9,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "main",
+    "course": {
+      "walls": [
+        122.80065146407001,
+        210.0,
+        87.3212459828649,
+        104.06248123122953,
+        131.2173768980313
+      ],
+      "turns": [
+        83.45370921670599,
+        103.24051991518718,
+        34.485791078719046,
+        56.83945325265029,
+        81.98052653673744
+      ],
+      "start": {
+        "from_prev_wall_cm": 57.23,
+        "from_wall_cm": 32.17,
+        "nose_toward_wall_deg": -3.9
+      }
+    }
+  },
+  {
+    "id": "main05",
+    "map": "compact_six",
+    "floor": "grip",
+    "mu_x": 0.91,
+    "mu_y": 0.91,
+    "seed": 705,
+    "rotation_deg": -7,
+    "start_wall": 2,
+    "from_prev_wall_cm": 37.15,
+    "from_wall_cm": 29.62,
+    "nose_toward_wall_deg": -1.36,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 1,
+    "batch": "main",
+    "course": {
+      "walls": [
+        74.30343195303969,
+        79.2464510246358,
+        87.78382538941898,
+        76.11832893594027,
+        125.0,
+        68.60029154456998
+      ],
+      "turns": [
+        50.84478145902801,
+        52.40529504584299,
+        57.60377976140731,
+        80.16643603579291,
+        53.297144969836864,
+        65.68256272809191
+      ],
+      "start": {
+        "from_prev_wall_cm": 37.15,
+        "from_wall_cm": 29.62,
+        "nose_toward_wall_deg": -1.36
+      }
+    }
+  },
+  {
+    "id": "main06",
+    "map": "compact_six",
+    "floor": "axis_yx",
+    "mu_x": 0.78,
+    "mu_y": 0.19,
+    "seed": 706,
+    "rotation_deg": 97,
+    "start_wall": 4,
+    "from_prev_wall_cm": 43.89,
+    "from_wall_cm": 32.99,
+    "nose_toward_wall_deg": 3.26,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 4,
+    "batch": "main",
+    "course": {
+      "walls": [
+        87.78382538941898,
+        76.11832893594027,
+        125.0,
+        68.60029154456998,
+        74.30343195303969,
+        79.2464510246358
+      ],
+      "turns": [
+        57.60377976140731,
+        80.16643603579291,
+        53.297144969836864,
+        65.68256272809191,
+        50.84478145902801,
+        52.40529504584299
+      ],
+      "start": {
+        "from_prev_wall_cm": 43.89,
+        "from_wall_cm": 32.99,
+        "nose_toward_wall_deg": 3.26
+      }
+    }
+  },
+  {
+    "id": "main07",
+    "map": "reverse_step",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 707,
+    "rotation_deg": 113,
+    "start_wall": 0,
+    "from_prev_wall_cm": 117.71,
+    "from_wall_cm": 33.28,
+    "nose_toward_wall_deg": 0.29,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "main",
+    "course": {
+      "walls": [
+        210.0,
+        175.0,
+        98.0,
+        93.0,
+        112.0,
+        82.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        -90.0,
+        90.0,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 117.71,
+        "from_wall_cm": 33.28,
+        "nose_toward_wall_deg": 0.29
+      }
+    }
+  },
+  {
+    "id": "main08",
+    "map": "reverse_step",
+    "floor": "slick",
+    "mu_x": 0.16,
+    "mu_y": 0.16,
+    "seed": 708,
+    "rotation_deg": 18,
+    "start_wall": 0,
+    "from_prev_wall_cm": 148.4,
+    "from_wall_cm": 32.18,
+    "nose_toward_wall_deg": 7.89,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "main",
+    "course": {
+      "walls": [
+        210.0,
+        175.0,
+        98.0,
+        93.0,
+        112.0,
+        82.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        -90.0,
+        90.0,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 148.4,
+        "from_wall_cm": 32.18,
+        "nose_toward_wall_deg": 7.89
+      }
+    }
+  },
+  {
+    "id": "main09",
+    "map": "oblique_inset",
+    "floor": "axis_xy",
+    "mu_x": 0.19,
+    "mu_y": 0.78,
+    "seed": 709,
+    "rotation_deg": -97,
+    "start_wall": 4,
+    "from_prev_wall_cm": 58.01,
+    "from_wall_cm": 28.12,
+    "nose_toward_wall_deg": -7.85,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "main",
+    "course": {
+      "walls": [
+        108.77959367454909,
+        104.0,
+        257.0,
+        191.75505208468434,
+        92.64987857520376,
+        88.58893836140041
+      ],
+      "turns": [
+        96.86369191462705,
+        90.0,
+        95.08622170963463,
+        98.65004659598793,
+        47.962975928371065,
+        -68.56293614862068
+      ],
+      "start": {
+        "from_prev_wall_cm": 58.01,
+        "from_wall_cm": 28.12,
+        "nose_toward_wall_deg": -7.85
+      }
+    }
+  },
+  {
+    "id": "main10",
+    "map": "oblique_inset",
+    "floor": "medium",
+    "mu_x": 0.48,
+    "mu_y": 0.48,
+    "seed": 710,
+    "rotation_deg": -9,
+    "start_wall": 3,
+    "from_prev_wall_cm": 44.29,
+    "from_wall_cm": 30.44,
+    "nose_toward_wall_deg": -5.68,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 4,
+    "batch": "main",
+    "course": {
+      "walls": [
+        88.58893836140041,
+        108.77959367454909,
+        104.0,
+        257.0,
+        191.75505208468434,
+        92.64987857520376
+      ],
+      "turns": [
+        -68.56293614862068,
+        96.86369191462705,
+        90.0,
+        95.08622170963463,
+        98.65004659598793,
+        47.962975928371065
+      ],
+      "start": {
+        "from_prev_wall_cm": 44.29,
+        "from_wall_cm": 30.44,
+        "nose_toward_wall_deg": -5.68
+      }
+    }
+  },
+  {
+    "id": "main11",
+    "map": "wide_pocket",
+    "floor": "axis_yx",
+    "mu_x": 0.78,
+    "mu_y": 0.19,
+    "seed": 711,
+    "rotation_deg": -34,
+    "start_wall": 7,
+    "from_prev_wall_cm": 86.24,
+    "from_wall_cm": 30.31,
+    "nose_toward_wall_deg": -5.47,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 1,
+    "batch": "main",
+    "course": {
+      "walls": [
+        195.0,
+        280.0,
+        210.0,
+        74.0,
+        92.19544457292888,
+        100.0,
+        77.64663547121665,
+        90.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        86.26860300083956,
+        -86.26860300083955,
+        -82.6004053401129,
+        82.6004053401129,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 86.24,
+        "from_wall_cm": 30.31,
+        "nose_toward_wall_deg": -5.47
+      }
+    }
+  },
+  {
+    "id": "main12",
+    "map": "wide_pocket",
+    "floor": "grip",
+    "mu_x": 0.91,
+    "mu_y": 0.91,
+    "seed": 712,
+    "rotation_deg": -59,
+    "start_wall": 4,
+    "from_prev_wall_cm": 51.23,
+    "from_wall_cm": 30.7,
+    "nose_toward_wall_deg": 3.75,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "main",
+    "course": {
+      "walls": [
+        100.0,
+        77.64663547121665,
+        90.0,
+        195.0,
+        280.0,
+        210.0,
+        74.0,
+        92.19544457292888
+      ],
+      "turns": [
+        -82.6004053401129,
+        82.6004053401129,
+        90.0,
+        90.0,
+        90.0,
+        90.0,
+        86.26860300083956,
+        -86.26860300083955
+      ],
+      "start": {
+        "from_prev_wall_cm": 51.23,
+        "from_wall_cm": 30.7,
+        "nose_toward_wall_deg": 3.75
+      }
+    }
+  },
+  {
+    "id": "stress13",
+    "map": "skew_four",
+    "floor": "slick",
+    "mu_x": 0.16,
+    "mu_y": 0.16,
+    "seed": 761,
+    "rotation_deg": 137,
+    "start_wall": 1,
+    "from_prev_wall_cm": 68.42,
+    "from_wall_cm": 31.79,
+    "nose_toward_wall_deg": 2.43,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        128.09761902549167,
+        178.71765441612087,
+        110.47624178980746,
+        188.0
+      ],
+      "turns": [
+        82.51054161352039,
+        94.24068220187667,
+        80.62293930569564,
+        102.62583687890731
+      ],
+      "start": {
+        "from_prev_wall_cm": 68.42,
+        "from_wall_cm": 31.79,
+        "nose_toward_wall_deg": 2.43
+      }
+    }
+  },
+  {
+    "id": "stress14",
+    "map": "skew_four",
+    "floor": "slick",
+    "mu_x": 0.16,
+    "mu_y": 0.16,
+    "seed": 761,
+    "rotation_deg": 137,
+    "start_wall": 1,
+    "from_prev_wall_cm": 68.42,
+    "from_wall_cm": 31.79,
+    "nose_toward_wall_deg": 2.43,
+    "fault": "compact_and_full",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        128.09761902549167,
+        178.71765441612087,
+        110.47624178980746,
+        188.0
+      ],
+      "turns": [
+        82.51054161352039,
+        94.24068220187667,
+        80.62293930569564,
+        102.62583687890731
+      ],
+      "start": {
+        "from_prev_wall_cm": 68.42,
+        "from_wall_cm": 31.79,
+        "nose_toward_wall_deg": 2.43
+      }
+    }
+  },
+  {
+    "id": "stress15",
+    "map": "compact_six",
+    "floor": "axis_xy",
+    "mu_x": 0.19,
+    "mu_y": 0.78,
+    "seed": 763,
+    "rotation_deg": 103,
+    "start_wall": 4,
+    "from_prev_wall_cm": 43.89,
+    "from_wall_cm": 30.73,
+    "nose_toward_wall_deg": 9.37,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        87.78382538941898,
+        76.11832893594027,
+        125.0,
+        68.60029154456998,
+        74.30343195303969,
+        79.2464510246358
+      ],
+      "turns": [
+        57.60377976140731,
+        80.16643603579291,
+        53.297144969836864,
+        65.68256272809191,
+        50.84478145902801,
+        52.40529504584299
+      ],
+      "start": {
+        "from_prev_wall_cm": 43.89,
+        "from_wall_cm": 30.73,
+        "nose_toward_wall_deg": 9.37
+      }
+    }
+  },
+  {
+    "id": "stress16",
+    "map": "compact_six",
+    "floor": "axis_xy",
+    "mu_x": 0.19,
+    "mu_y": 0.78,
+    "seed": 763,
+    "rotation_deg": 103,
+    "start_wall": 4,
+    "from_prev_wall_cm": 43.89,
+    "from_wall_cm": 30.73,
+    "nose_toward_wall_deg": 9.37,
+    "fault": "compact_and_full",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        87.78382538941898,
+        76.11832893594027,
+        125.0,
+        68.60029154456998,
+        74.30343195303969,
+        79.2464510246358
+      ],
+      "turns": [
+        57.60377976140731,
+        80.16643603579291,
+        53.297144969836864,
+        65.68256272809191,
+        50.84478145902801,
+        52.40529504584299
+      ],
+      "start": {
+        "from_prev_wall_cm": 43.89,
+        "from_wall_cm": 30.73,
+        "nose_toward_wall_deg": 9.37
+      }
+    }
+  },
+  {
+    "id": "stress17",
+    "map": "reverse_step",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 764,
+    "rotation_deg": 99,
+    "start_wall": 5,
+    "from_prev_wall_cm": 41.0,
+    "from_wall_cm": 33.18,
+    "nose_toward_wall_deg": -1.67,
+    "fault": "none",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        82.0,
+        210.0,
+        175.0,
+        98.0,
+        93.0,
+        112.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        90.0,
+        -90.0,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 41.0,
+        "from_wall_cm": 33.18,
+        "nose_toward_wall_deg": -1.67
+      }
+    }
+  },
+  {
+    "id": "stress18",
+    "map": "reverse_step",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 764,
+    "rotation_deg": 99,
+    "start_wall": 5,
+    "from_prev_wall_cm": 41.0,
+    "from_wall_cm": 33.18,
+    "nose_toward_wall_deg": -1.67,
+    "fault": "compact_and_full",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "stress",
+    "course": {
+      "walls": [
+        82.0,
+        210.0,
+        175.0,
+        98.0,
+        93.0,
+        112.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        90.0,
+        -90.0,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 41.0,
+        "from_wall_cm": 33.18,
+        "nose_toward_wall_deg": -1.67
+      }
+    }
+  },
+  {
+    "id": "force19",
+    "map": "clipped_five",
+    "floor": "grip",
+    "mu_x": 0.91,
+    "mu_y": 0.91,
+    "seed": 797,
+    "rotation_deg": 84,
+    "start_wall": 4,
+    "from_prev_wall_cm": 75.29,
+    "from_wall_cm": 28.54,
+    "nose_toward_wall_deg": -0.41,
+    "fault": "none",
+    "force_N": 1.5,
+    "phase": 4,
+    "batch": "force",
+    "course": {
+      "walls": [
+        122.80065146407001,
+        210.0,
+        87.3212459828649,
+        104.06248123122953,
+        131.2173768980313
+      ],
+      "turns": [
+        83.45370921670599,
+        103.24051991518718,
+        34.485791078719046,
+        56.83945325265029,
+        81.98052653673744
+      ],
+      "start": {
+        "from_prev_wall_cm": 75.29,
+        "from_wall_cm": 28.54,
+        "nose_toward_wall_deg": -0.41
+      }
+    }
+  },
+  {
+    "id": "force20",
+    "map": "clipped_five",
+    "floor": "grip",
+    "mu_x": 0.91,
+    "mu_y": 0.91,
+    "seed": 797,
+    "rotation_deg": 84,
+    "start_wall": 4,
+    "from_prev_wall_cm": 75.29,
+    "from_wall_cm": 28.54,
+    "nose_toward_wall_deg": -0.41,
+    "fault": "none",
+    "force_N": 3.0,
+    "phase": 4,
+    "batch": "force",
+    "course": {
+      "walls": [
+        122.80065146407001,
+        210.0,
+        87.3212459828649,
+        104.06248123122953,
+        131.2173768980313
+      ],
+      "turns": [
+        83.45370921670599,
+        103.24051991518718,
+        34.485791078719046,
+        56.83945325265029,
+        81.98052653673744
+      ],
+      "start": {
+        "from_prev_wall_cm": 75.29,
+        "from_wall_cm": 28.54,
+        "nose_toward_wall_deg": -0.41
+      }
+    }
+  },
+  {
+    "id": "walkloss1",
+    "map": "skew_four",
+    "floor": "slick",
+    "mu_x": 0.16,
+    "mu_y": 0.16,
+    "seed": 761,
+    "rotation_deg": 137,
+    "start_wall": 1,
+    "from_prev_wall_cm": 68.42,
+    "from_wall_cm": 31.79,
+    "nose_toward_wall_deg": 2.43,
+    "fault": "loss_after_walk8",
+    "force_N": 2.0,
+    "phase": 2,
+    "batch": "walk_onset",
+    "course": {
+      "walls": [
+        128.09761902549167,
+        178.71765441612087,
+        110.47624178980746,
+        188.0
+      ],
+      "turns": [
+        82.51054161352039,
+        94.24068220187667,
+        80.62293930569564,
+        102.62583687890731
+      ],
+      "start": {
+        "from_prev_wall_cm": 68.42,
+        "from_wall_cm": 31.79,
+        "nose_toward_wall_deg": 2.43
+      }
+    }
+  },
+  {
+    "id": "walkloss2",
+    "map": "compact_six",
+    "floor": "axis_xy",
+    "mu_x": 0.19,
+    "mu_y": 0.78,
+    "seed": 763,
+    "rotation_deg": 103,
+    "start_wall": 4,
+    "from_prev_wall_cm": 43.89,
+    "from_wall_cm": 30.73,
+    "nose_toward_wall_deg": 9.37,
+    "fault": "loss_after_walk8",
+    "force_N": 2.0,
+    "phase": 0,
+    "batch": "walk_onset",
+    "course": {
+      "walls": [
+        87.78382538941898,
+        76.11832893594027,
+        125.0,
+        68.60029154456998,
+        74.30343195303969,
+        79.2464510246358
+      ],
+      "turns": [
+        57.60377976140731,
+        80.16643603579291,
+        53.297144969836864,
+        65.68256272809191,
+        50.84478145902801,
+        52.40529504584299
+      ],
+      "start": {
+        "from_prev_wall_cm": 43.89,
+        "from_wall_cm": 30.73,
+        "nose_toward_wall_deg": 9.37
+      }
+    }
+  },
+  {
+    "id": "walkloss3",
+    "map": "reverse_step",
+    "floor": "stripes",
+    "mu_x": 0.2,
+    "mu_y": 0.8,
+    "seed": 764,
+    "rotation_deg": 99,
+    "start_wall": 5,
+    "from_prev_wall_cm": 41.0,
+    "from_wall_cm": 33.18,
+    "nose_toward_wall_deg": -1.67,
+    "fault": "loss_after_walk8",
+    "force_N": 2.0,
+    "phase": 3,
+    "batch": "walk_onset",
+    "course": {
+      "walls": [
+        82.0,
+        210.0,
+        175.0,
+        98.0,
+        93.0,
+        112.0
+      ],
+      "turns": [
+        90.0,
+        90.0,
+        90.0,
+        90.0,
+        -90.0,
+        90.0
+      ],
+      "start": {
+        "from_prev_wall_cm": 41.0,
+        "from_wall_cm": 33.18,
+        "nose_toward_wall_deg": -1.67
+      }
+    }
+  }
+]
