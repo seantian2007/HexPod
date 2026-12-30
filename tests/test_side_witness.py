@@ -106,7 +106,8 @@ def test_midwall_two_complete_misses_use_measured_bracket_and_front_guard():
     assert [c.kwargs['max_mm'] for c in f.side.call_args_list]==[52,60]
     f.strafe.assert_not_called()
     f.k+=1
-    assert f.tracking_side()['side_witness'] and not f.side_witness_needed
+    assert f.tracking_side()['side_witness'] and f.side_witness_needed
+    assert f._verified_side['k'] == f.k and f.front_check_needed
 
 
 def test_far_bracket_checks_new_stance_and_preserves_clearance():

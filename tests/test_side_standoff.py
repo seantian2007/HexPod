@@ -41,7 +41,7 @@ def test_same_face_allows_one_bounded_step_after_front_recheck():
     assert not f.ekf_step()
     f.walk.assert_called_once_with(25.)
     assert f.dist == 19. and f.side_witness_needed
-    assert f._standoff_gap is None and f._standoff_used
+    assert f._verified_side is None and f._standoff_used
 
 
 @pytest.mark.parametrize('responses', [
@@ -52,7 +52,7 @@ def test_same_face_allows_one_bounded_step_after_front_recheck():
 def test_disagreement_or_miss_never_authorizes_standoff(responses):
     f = follower(responses)
     assert f._check_standoff(59) is None
-    assert f._standoff_gap is None and not f._standoff_used
+    assert f._verified_side is None and not f._standoff_used
 
 
 @pytest.mark.parametrize('side,ext,reason', [('G', 90, 'max_reach'), ('G', 135, 'current')])
@@ -77,3 +77,31 @@ def test_interrupted_stroke_never_supplies_clearance(side, reason):
     with pytest.raises(ProbeRecoveryStop, match='probe_interrupted'):
         f.bot.probe(side)
     assert f.log.call_args.kwargs['side'] == side
+
+def test_reverified_span_precedes_both_fronts_and_one_short_step():
+    f = follower([])
+    f.ekf_start(40.)
+    f.k = 4
+    f._recovered_at, f._recovered_gap, f._span_verify = 3, 40., True
+    f.side_witness_needed = True
+    order = []
+    def observe():
+        order.extend(('S', 'P', 'S'))
+        return dict(gap=40.)
+    f.side_span = observe
+    f.walk = Mock(side_effect=lambda step: order.append(('walk', step)) or 19.)
+    f.bot.last_walk_odo, f.bot.last_scale, f.bot.last_slope = (30., 0.), 1., None
+    assert not f.ekf_step()
+    assert order == ['S', 'P', 'S']
+    f.k += 1
+    def right():
+        order.append('H')
+        return dict(contact=False, by='max_reach', ext=80)
+    def left():
+        order.append('G')
+        return dict(side='G', contact=False, by='max_reach', ext=135)
+    f._right_front = right
+    with patch.object(Follower, 'front', side_effect=left):
+        f.front()
+    assert not f.ekf_step()
+    assert order == ['S', 'P', 'S', 'G', 'H', ('walk', 25.)]
