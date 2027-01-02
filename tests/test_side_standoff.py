@@ -105,3 +105,35 @@ def test_reverified_span_precedes_both_fronts_and_one_short_step():
         f.front()
     assert not f.ekf_step()
     assert order == ['S', 'P', 'S', 'G', 'H', ('walk', 25.)]
+
+
+def test_recoil_near_face_end_can_probe_shorter_baseline():
+    from utils.contact_geometry import TOE_L2
+    from utils.robot import SWEEP_X0
+
+    f = follower([dict(contact=False, by='max_reach', ext=61.),
+                  dict(contact=True, by='reach', contact_point=(SWEEP_X0, TOE_L2[1] + 51., -60.)),
+                  hit(50.)])
+    f._recovery_count = 2
+    r = f.recover_side_contact(50.4)
+    assert r['step_limit_mm'] == SWEEP_X0
+    assert not f._verified_side['fronts_clear']
+
+
+def test_standoff_rechecks_a_and_l_and_spends_a_finite_total_budget():
+    f = follower([hit(55.), hit(56.)] * 3)
+    for step in (25., 25., 10.):
+        assert f._check_standoff(56.) is not None
+        f.k += 1
+        f._verified_side['fronts_clear'] = True
+        assert f.tracking_side()['step_limit_mm'] == step
+    assert f._check_standoff(56.) is None
+
+
+@pytest.mark.parametrize('a_gap,l_gap,allowed', [(63.2, 66., True), (57., 66., False),
+                                                (66., 56.4, False)])
+def test_repeated_clearance_checks_order_of_recoil(a_gap, l_gap, allowed):
+    f = follower([hit(a_gap), hit(l_gap)])
+    f._standoff_used = True
+    f._standoff_remaining = 35.
+    assert (f._check_standoff(56.4) is not None) is allowed

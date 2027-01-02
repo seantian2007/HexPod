@@ -229,3 +229,95 @@ def test_confirmed_left_guides_geometry_while_closer_uncertain_right_limits_clea
     f.run()
     f.concave.assert_called_once_with(28, front_hint=f.pending[-1])
     assert f.pending[-1][3]['side'] == 'G'
+
+
+@pytest.mark.parametrize("past,walked,strokes,expected_gap", [
+    (91.2, 196, [stroke('G'), stroke('H', 72.8), stroke('H'), stroke('H')], 72.8),
+    (76.0, 194, [stroke('G'), stroke('H', 33.6), stroke('H'), stroke('H', 62.8)], 33.6),
+])
+def test_repeated_right_obstruction_preempts_left_turn_after_sweep(past, walked, strokes, expected_gap):
+    # Natural end-clear events of the two F-start experiments. Both sweeps
+    # found a point. Neither right-front range was repeatable enough to map.
+    f = follower(*strokes)
+    f._turn_retries, f._end_confirmed = 2, True
+    f.wall_yaw, f.prev_gap, f.a.clear_short = 0, 40, 0
+    f.find_end = lambda: past
+    f._end_point = (-past, 300.0, -40.0)
+    f.concave = Mock(return_value=True)
+    f.mark = Mock(side_effect=AssertionError("would have committed to an unverified left turn"))
+
+    def stop_at_obstacle(_):
+        guard = f.front()
+        assert guard['guard_only']
+        return walked, f.front_distance(guard)
+    f.walk_watching = stop_at_obstacle
+
+    assert f.convex()
+    f.concave.assert_called_once_with(pytest.approx(expected_gap))
+    assert f._right_block == pytest.approx((TOE_L1[0] + expected_gap, -TOE_L1[1]))
+    assert f.pending == []
+
+
+def test_side_probe_target_is_a_stance_not_a_wall_angle():
+    f = follower()
+    service = Mock(side_effect=lambda side: {'contact': True, 'gap': 40.0})
+    yaw = [0.0]
+    f.bot.yaw = lambda: yaw[0]
+    f.bot.turn = lambda deg: yaw.__setitem__(0, yaw[0] + deg)
+    f.bot.probe = service
+    f.a.gap_tol = 10
+    f.walls, f._apy = [dict(pts=[])], []
+    # First E run's right toe: the left middle toe can face this point
+    # around -113 degrees. The side measurement determines the actual wall.
+    hit = (302.7, -130.2)
+    f.sample_side_line = Mock(return_value={'deg': -8.0, 'gap': 60.0})
+    reading = f.acquire_right_front_face(0, hit)
+    assert reading['deg'] == -8.0
+    assert -114 < yaw[0] < -113
+    assert -123 < yaw[0] + reading['deg'] < -121
+    service.assert_called_once_with('L')
+
+
+def test_stalled_command_abandons_turn_and_near_target_is_successful():
+    f = follower()
+    yaw = [0.0]
+    f.bot.yaw = lambda: yaw[0]
+    f.bot.turn = Mock()
+    assert not f.aim_left_probe(-110.0)
+    f.bot.turn.assert_called_once()
+    f.bot.turn.side_effect = lambda deg: yaw.__setitem__(0, yaw[0] + deg * 0.48)
+    assert f.aim_left_probe(-5.0)
+
+
+def test_repeat_side_line_replaces_incompatible_front_point():
+    f = follower()
+    yaw = [0.]
+    f.bot.yaw = lambda: yaw[0]
+    f.bot.turn = lambda angle: yaw.__setitem__(0, yaw[0] + angle)
+    f.bot.probe = lambda side: dict(contact=True, gap=40.)
+    f.a.gap_tol = 10
+    f.walls, f._apy = [dict(pts=[])], []
+    # A clean A/P/L side line at two consecutive measurements. The turn has
+    # displaced the body enough that the stored front point projects too far.
+    point = (302.7, -130.2)
+    f.pending = [(*point, 'F', {'probe_frame': 1})]
+    f.sample_side_line = Mock(side_effect=[{'deg': 3., 'gap': 10.}, {'deg': 1., 'gap': 11.}])
+    reading = f.acquire_right_front_face(0, point)
+    assert reading == {'deg': 1., 'gap': 11.}
+    assert not f.pending
+    assert f.log.call_args.kwargs['ev'] == 'right_to_side_repeat'
+
+
+
+def test_pair_of_straight_confirmed_fronts_gives_a_search_heading():
+    f = follower(stroke('G', 58), stroke('G', 60), stroke('H', 46), stroke('H', 48))
+    f.bot.yaw = lambda: 35.
+    f.front()
+    assert -59 < f._front_chord < -57
+    assert len(f.pending) == 1 and f.pending[0][3]['side'] == 'H'
+
+
+def test_unconfirmed_right_toe_cannot_supply_a_two_toe_heading():
+    f = follower(stroke('G', 58), stroke('G', 60), stroke('H', 48), stroke('H'), stroke('H'))
+    f.front()
+    assert f._front_chord is None

@@ -44,3 +44,31 @@ def test_empty_or_unconfirmed_outgoing_face_rolls_back_without_committing(estima
     assert follower.walls == [{"yaw": 0., "pts": [(0., 100., "L")]}]
     assert not follower.corners
     follower.log.assert_called_once_with(ev="lap_stop", reason=reason, kind="convex")
+
+
+def test_oblique_partial_faces_need_two_separated_matching_directions():
+    f = LoopFollower.__new__(LoopFollower)
+    f.toe_contacts = True
+    f.bot = SimpleNamespace(yaw=lambda: 90., last_ap=(True, False),
+                            last_ap_gaps=(32., None), wall_angle=Mock(return_value=None),
+                            probe=Mock(return_value={'contact': True, 'gap': 72.}))
+    f.pending = []
+    f.log = Mock()
+    f.walk_watching = Mock(return_value=(50., None))
+    line = {'deg': 1., 'gap': 40.}
+    f.scan_convex_line = Mock(return_value=line)
+    assert f.convex_settle(0.) is line
+    f.walk_watching.assert_called_once()
+    f.scan_convex_line.assert_called_once()
+    assert f.scan_convex_line.call_args.args[1] == pytest.approx(-33.69, abs=.1)
+
+
+def test_endpoint_bracket_requires_repeatable_rear_and_no_forward_contact_before_motion():
+    f = LoopFollower.__new__(LoopFollower)
+    f.bot = SimpleNamespace(probe=Mock(side_effect=[
+        {'contact': True, 'gap': 37.}, {'contact': False}, {'contact': False},
+        {'contact': True, 'gap': 40.}]))
+    f.walk, f.log = Mock(), Mock()
+    assert f.bracket_missing_end(stationary=True) == pytest.approx(30.)
+    assert [c.args[0] for c in f.bot.probe.call_args_list] == ['P', 'A', 'L', 'P']
+    f.walk.assert_not_called()

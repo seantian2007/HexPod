@@ -60,3 +60,22 @@ def test_partial_visit_needs_a_complete_winding():
     follower = lap()
     follower.corners = follower.corners[:2]
     assert not follower.loop_closed()
+
+
+def test_line_measurement_uses_the_live_gyro_correction_without_modifying_telemetry():
+    from utils.robot import Robot
+
+    frame = dict(frame=0, imu_yaw=0., odo_x=0., odo_y=0., odo_yaw=0.)
+    bot = SimpleNamespace(probe_model='toe', probe=lambda *_: dict(contact=True, gap=35., by='current'),
+                          link=SimpleNamespace(frame=frame), wall_angle=lambda *args: None,
+                          yaw_reference_frame=3000., yaw_offset_deg=1., yaw_drift_dpm=2.)
+    bot.frame_heading = lambda packet: Robot.frame_heading(bot, packet)
+    args = SimpleNamespace(gap_model='sim', gait='ripple', ctrl='ekf', gap=40., gap_tol=10.,
+                           right_probe=True, short_probes=True, step=50., side_every=2)
+    follower = LoopFollower(bot, args)
+    for side, number in zip('APL', [6000, 6100, 6200]):
+        frame.update(frame=number, imu_yaw=70. + 1. + 2. * (number - 3000.) / 3000.)
+        bot.probe(side)
+    direction = follower._straight_chain.readings[follower._wid][-1]
+    assert direction.yaw == pytest.approx(70.)
+    assert frame['imu_yaw'] > 73.
