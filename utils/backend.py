@@ -170,43 +170,53 @@ class Graph:
     def add(self, idx, fn, sigma, kind):
         self.factors.append((np.array(idx), fn, np.atleast_1d(np.array(sigma, float)), kind))
 
+    def _linearize(self, x, eps):
+        H = np.zeros((self.n, self.n))
+        g = np.zeros(self.n)
+        for idx, fn, sig, _ in self.factors:
+            xs = x[idx]
+            r0 = np.atleast_1d(fn(xs)) / sig
+            J = np.empty((len(r0), len(idx)))
+            for j in range(len(idx)):
+                xp = xs.copy()
+                xp[j] += eps[idx[j]]
+                J[:, j] = (np.atleast_1d(fn(xp)) / sig - r0) / eps[idx[j]]
+            H[np.ix_(idx, idx)] += J.T @ J
+            g[idx] += J.T @ r0
+        return H, g
+
     def solve(self, x0, iters=30, verbose=False):
         x = x0.copy()
         eps = np.array(self.eps)
         lam = 1e-6
         cost = self.cost(x)
+        if not np.isfinite(cost):
+            raise ValueError('initial factor graph cost is not finite')
+        H, g = self._linearize(x, eps)
         for it in range(iters):
-            H = np.zeros((self.n, self.n))
-            g = np.zeros(self.n)
-            for idx, fn, sig, _ in self.factors:
-                xs = x[idx]
-                r0 = np.atleast_1d(fn(xs)) / sig
-                J = np.empty((len(r0), len(idx)))
-                for j in range(len(idx)):
-                    xp = xs.copy()
-                    xp[j] += eps[idx[j]]
-                    J[:, j] = (np.atleast_1d(fn(xp)) / sig - r0) / eps[idx[j]]
-                H[np.ix_(idx, idx)] += J.T @ J
-                g[idx] += J.T @ r0
-            self.H = H
-            while True:
+            damping = np.diag(np.diag(H) + 1e-9)
+            while lam <= 1e6:
                 try:
-                    dx = np.linalg.solve(H + lam * np.diag(np.diag(H) + 1e-9), -g)
+                    dx = np.linalg.solve(H + lam * damping, -g)
                 except np.linalg.LinAlgError:
                     lam *= 10
                     continue
                 xn = x + dx
                 cn = self.cost(xn)
-                if cn <= cost or lam > 1e6:
+                if np.isfinite(cn) and cn <= cost:
                     break
                 lam *= 10
+            else:
+                break
             step = np.max(np.abs(dx / np.maximum(eps * 1e3, 1e-9)))
             x, cost = xn, cn
+            H, g = self._linearize(x, eps)
             lam = max(lam / 10, 1e-9)
             if verbose:
                 print(f'    iter {it}: cost {cost:.1f}')
             if step < 1e-3:
                 break
+        self.H = H
         return x, cost
 
     def cost(self, x):
@@ -276,7 +286,7 @@ def provisional_side_frames(events, line_tolerance):
             burst, accepted = [], []
         elif kind == 'turn_abort':
             aligning = False
-        elif kind == 'corner':
+        elif kind == 'corner' and aligning:
             aligning = False
             provisional.discard(last_side_frame)
             provisional.difference_update(accepted)
@@ -286,10 +296,12 @@ def provisional_side_frames(events, line_tolerance):
             step = event.get('step_ev')
             if step == 'turn_step':
                 accepted = []
-            elif step in ('turn_line', 'turn_confirm'):
+            elif step in ('turn_line', 'turn_confirm', 'side_transition_confirmed'):
                 offset = event.get('off')
                 triplet = burst[-3:]
-                if (offset is not None and abs(offset) <= line_tolerance
+                # side_transition_confirmed is emitted only after sample_side_line()
+                # has checked the middle toe against A/P at this stop.
+                if ((step == 'side_transition_confirmed' or offset is not None and abs(offset) <= line_tolerance)
                         and [side for side, frame in triplet] == ['A', 'P', 'L']):
                     accepted = [frame for side, frame in triplet]
         elif aligning and kind == 'probe' and event.get('side') in ('A', 'P', 'L'):
@@ -318,6 +330,73 @@ def wall_trial_frames(evs):
             # The first frame belongs to the stop before the heading check.
             aborted.append((e['discard_heading_after_frame'] + 1, e['frame']))
     return ts, aborted
+
+
+def associate_transition_contacts(stops, headings, translation_epochs, confirmed, wmap):
+    """Check the last multi-toe observations before each confirmed wall change.
+
+    The wall counter advances when the controller decides to turn. At a shallow
+    corner, the side foot can already be touching the outgoing wall. Compare
+    the measured orientation and position of a stop with the first observed
+    line on each visit. A single side reading cannot distinguish the faces.
+    """
+    visits = {}
+    for stop, heading, epoch in zip(stops, headings, translation_epochs):
+        by_visit = {}
+        for contact in stop['contacts']:
+            if 'side_visit' in contact:
+                by_visit.setdefault(contact['side_visit'], []).append(contact)
+        for visit, contacts in by_visit.items():
+            sites = {}
+            for c in contacts:
+                sites.setdefault(c['side'], []).append(c['f'])
+            if len(sites) < 2:
+                continue
+            # Repeated taps at the same commanded toe position do not extend
+            # the baseline or constitute independent evidence for a new face.
+            toes = np.array([np.mean(taps, axis=0) for taps in sites.values()])
+            if np.ptp(toes[:, 0]) < 2 * CONTACT_SIGMA:
+                continue
+            # During a turn in place the gyro is enough to express toe offsets
+            # at consecutive stops in the same axes. No odometry scale enters.
+            rotation = rot(heading)
+            points = toes @ rotation.T
+            center = points.mean(axis=0)
+            centered = points - center
+            _, _, axes = np.linalg.svd(centered, full_matrices=False)
+            normal = axes[-1]
+            # Mixed faces or an inconsistent set of repeated toe positions
+            # cannot supply a reference direction for either wall.
+            all_toes = np.array([c['f'] for c in contacts])
+            if epoch is None or np.max(np.abs((all_toes @ rotation.T - center) @ normal)) > CONTACT_SIGMA:
+                normal = None
+            visits.setdefault(visit, []).append((contacts, center, centered, normal, epoch))
+
+    reassigned = []
+    for incoming in sorted(confirmed):
+        old = visits.get(incoming - 1, [])
+        new = visits.get(incoming, [])
+        if len(old) < 2 or not new:
+            continue
+        old_normal = old[0][3]
+        _, new_center, _, new_normal, new_epoch = new[0]
+        if old_normal is None or new_normal is None:
+            continue
+        for contacts, center, centered, normal, epoch in reversed(old[1:]):
+            if normal is None or epoch != new_epoch:
+                break
+            old_errors = centered @ old_normal
+            new_errors = centered @ new_normal
+            # Direction evidence must discriminate the hypotheses by 2 sigma.
+            # Also demand that the estimated contact region reaches the new line.
+            if (old_errors @ old_errors - new_errors @ new_errors <= (2 * CONTACT_SIGMA)**2
+                    or np.max(np.abs(new_errors)) > CONTACT_SIGMA
+                    or abs((center - new_center) @ new_normal) > 3 * CONTACT_SIGMA):
+                break
+            for c in contacts:
+                c['wall'] = wmap(incoming)
+                reassigned.append(c['frame'])
+    return reassigned
 
 
 def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
@@ -372,7 +451,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
     probes = [e for e in evs if e.get('ev') == 'probe' and not e.get('drift_observation') and not e.get('side_witness')
               and e.get('frame') is not None
               and not any(start <= e['frame'] <= end for start, end in aborted)]
-    if toe_odometry:
+    if toe_model:
         tentative = provisional_side_frames(evs, cfg.get('x9', {}).get('TURN_LINE', 6.0))
         probes = [e for e in probes if e.get('frame') not in tentative
                   or e.get('side') not in ('A', 'P', 'L')]
@@ -404,7 +483,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 g = (e['ext'] - p_off) / p_slope
                 x = {'L': 0.0, 'A': pdx, 'P': -pdx}[s]
                 f, sig = (x, side_y + g), SIG_SIDE
-            contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=f, sig=sig, side=s))
+            contacts.append(dict(frame=e['frame'], wall=wmap(e['wall']), f=f, sig=sig, side=s,
+                                 side_visit=e['wall']))
         elif s == 'S' and flag('SWEEP'):
             # convex-corner sweep: the toe touched the END FACE (= the next wall) `past` mm behind the body
             # centre, just beyond the old wall line (x8_follow.sweep: body (-past, SIDE_Y + gap + ~25))
@@ -470,7 +550,8 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         keep = int(os.environ.get('KEEP_LAST', '3'))
         drop = set()
         for a, b in win:
-            inside = [c for c in contacts if a <= c['frame'] <= b]
+            inside = [c for c in contacts if a <= c['frame'] <= b and
+                      (not toe_model or c.get('side_visit', wall_at(a)) == wall_at(a))]
             for c in inside[:-keep] if keep else inside: drop.add(id(c))
         contacts = [c for c in contacts if id(c) not in drop]
     contacts.sort(key=lambda c: c['frame'])
@@ -491,6 +572,18 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
         stops.append(dict(row=r, frame=c['frame'], contacts=[c]))
     if end_stop and fr.n - 1 > stops[-1]['row']:   # utils.stitch: a pose where the robot really stopped
         stops.append(dict(row=fr.n - 1, frame=int(F['frame'][-1]), contacts=[]))
+
+    reassigned = []
+    if toe_model:
+        confirmed = {e['wall'] for e in evs if e.get('ev') == 'corner' and 'wall' in e}
+        rows = [st['row'] for st in stops]
+        translation = np.cumsum((np.abs(F['vx']) > 1e-3) | (np.abs(F['vy']) > 1e-3))
+        # Legacy stop grouping uses net pose change. A return to the same
+        # command pose can contain a translation between its first/last taps.
+        epochs = [translation[row] if all(translation[fr.row(c['frame'])] == translation[row]
+                                          for c in st['contacts']) else None
+                  for st, row in zip(stops, rows)]
+        reassigned = associate_transition_contacts(stops, np.radians(fr.yaw[rows]), epochs, confirmed, wmap)
 
     # ---- motion between consecutive stops
     corner_at = {e['wall']: e['corner_deg'] for e in evs if e.get('ev') == 'corner' and 'wall' in e}
@@ -878,6 +971,7 @@ def build(cfg, evs, F, fmap, abl, verbose=False, end_stop=False):
                 n_vars=G.n, n_factors=len(G.factors), n_slope=n_slope, n_cal=n_cal, closed_at=m)
     raw_walls = sorted({e['wall'] for e in probes if 'wall' in e})
     info['motion_calls_used'] = sim_calls_used
+    info['reassigned_contact_frames'] = reassigned
     return G, x0, dict(LF=LF, P=P, WL=WL, S=S, SB=SB, SL=SL_, SR=SR_, walls=walls, m=m, wmap=wmap, stops=stops, raw_walls=raw_walls,
                        segs=segs, shift_r=shift_r, SHB=SHB, SHS=SHS), info
 
